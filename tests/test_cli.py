@@ -272,3 +272,26 @@ def test_profile_timeouts(monkeypatch, tmp_path):
     assert p.timeout("lm_task") == 90
     with pytest.raises(ConfigError, match="unknown timeouts"):
         _write_profile(monkeypatch, tmp_path, "timeouts: {lm: 60}\n")
+
+
+def test_run_routes_engines_through_meter(tmp_path, monkeypatch):
+    monkeypatch.setenv("MY_MODEL_API_KEY", "k")
+    monkeypatch.setattr(cli, "run_dir_for", lambda p, t, r: tmp_path / f"run-{len(list(tmp_path.iterdir()))}")
+    urls = []
+
+    class Fake:
+        def run(self, prof, tier, out):
+            urls.append(prof.base_url)
+
+    monkeypatch.setattr(cli, "RUNNERS", {n: Fake() for n in cli.ENGINES})
+    for d in ("run-0", "run-1"):
+        (tmp_path / d).mkdir(exist_ok=True)
+    assert cli.main(["run", "--profile", "example", "--tier", "smoke", "--only", "lm,tau3"]) == 0
+    assert urls[0].startswith("http://127.0.0.1:") and urls[0].endswith("/lm/v1/chat/completions")
+    assert urls[1].endswith("/tau3/v1/chat/completions")
+    run = next(p for p in tmp_path.iterdir() if (p / "usage.json").exists())
+    assert set(common.read_json(run / "usage.json")["engines"]) == {"lm", "tau3"}  # wall time
+    urls.clear()
+    assert cli.main(["run", "--profile", "example", "--tier", "smoke", "--only", "lm",
+                     "--no-meter"]) == 0
+    assert urls == ["http://10.0.0.5:8000/v1/chat/completions"]

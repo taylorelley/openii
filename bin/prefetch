@@ -1,0 +1,5 @@
+#!/usr/bin/env bash
+# Download a tier's datasets ahead of time: bin/prefetch --tier standard [--profile NAME]
+set -euo pipefail
+ROOT="$(cd "$(dirname "$(readlink -f "$0")")/.." && pwd)"
+exec "$ROOT/.venv/bin/python" -m openii.cli prefetch "$@"

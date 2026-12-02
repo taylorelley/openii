@@ -31,3 +31,24 @@ jobs:
         run: |
           bash -n bin/run bin/report bin/setup.sh bin/openii-docker docker/entrypoint.sh
           sh -n docker/dind-entrypoint.sh
+
+  docker-selftest:
+    # builds the image and runs the in-container self-test against a real
+    # Docker-in-Docker daemon (engines end to end on a fake model server,
+    # Docker plumbing, credential isolation)
+    needs: docker-config
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@v4
+      - name: Build image
+        run: docker compose build openii
+      - name: Start Docker-in-Docker
+        run: |
+          mkdir -p results
+          docker compose up -d --wait dind
+      - name: Self-test
+        run: docker compose run --rm -T openii selftest
+      - name: Clean up
+        if: always()
+        run: docker compose down -v

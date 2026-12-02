@@ -1,0 +1,6 @@
+#!/usr/bin/env bash
+# Compare two finished runs (no API calls): bin/compare RUN_A RUN_B [--out FILE]
+set -euo pipefail
+ROOT="$(cd "$(dirname "$(readlink -f "$0")")/.." && pwd)"
+PY="$ROOT/.venv/bin/python"; [ -x "$PY" ] || PY=python3
+cd "$ROOT" && exec "$PY" -m openii.compare "$@"

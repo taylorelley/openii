@@ -161,6 +161,7 @@ class Profile:
     notes: str = ""
     timeouts: dict = field(default_factory=dict)  # seconds, overrides DEFAULT_TIMEOUTS
     timeout_scale: float = 1.0  # CLI --timeout-scale
+    offline: bool = False  # CLI --offline: HuggingFace data from the local cache only
 
     @classmethod
     def load(cls, name: str) -> Profile:
@@ -269,7 +270,23 @@ class Profile:
             tok = os.environ.get(self.hf_token_env)
             if tok:
                 env["HF_TOKEN"] = tok
+        if self.offline:
+            for k in ("HF_HUB_OFFLINE", "HF_DATASETS_OFFLINE", "HF_EVALUATE_OFFLINE",
+                      "TRANSFORMERS_OFFLINE"):
+                env[k] = "1"
+        # local hops (the OpenII meter) must never go through an HTTP proxy
+        for k in ("NO_PROXY", "no_proxy"):
+            have = [h for h in env.get(k, "").split(",") if h]
+            env[k] = ",".join(dict.fromkeys(have + ["127.0.0.1", "localhost"]))
         return env
+
+    def via(self, base_url: str) -> Profile:
+        """A copy of this profile pointed at another chat-completions URL
+        (the meter); everything else, including the CA bundle, is kept."""
+        import copy
+        p = copy.copy(self)
+        p.base_url = base_url
+        return p
 
 
 def _safe_name(s: str) -> str:

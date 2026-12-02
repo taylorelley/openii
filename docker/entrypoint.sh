@@ -1,7 +1,8 @@
 #!/usr/bin/env bash
 # OpenII container entrypoint.
 #   run ... | report ... | profiles   openii CLI (same as bin/run, bin/report)
-#   test [pytest args]                offline unit tests
+#   test [pytest args]                offline unit + integration tests
+#   selftest                          tests + Docker plumbing + isolation checks
 #   shell                             interactive bash
 #   anything else                     executed as-is
 set -euo pipefail
@@ -48,11 +49,17 @@ if [ "$(id -u)" = 0 ] && id nobody >/dev/null 2>&1; then
 fi
 
 case "${1:-}" in
-  run)
+  run|prefetch)
     wait_for_docker
     exec .venv/bin/python -m openii.cli "$@" ;;
   report|profiles)
     exec .venv/bin/python -m openii.cli "$@" ;;
+  compare)
+    shift
+    exec .venv/bin/python -m openii.compare "$@" ;;
+  selftest)
+    wait_for_docker
+    exec docker/selftest.sh ;;
   test)
     shift
     exec .venv/bin/python -m pytest -q "$@" ;;

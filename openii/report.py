@@ -183,6 +183,8 @@ def compute(run_dir: Path, weights_path: Path = WEIGHTS_PATH) -> dict:
         "intelligence_index_ci": _ci(draws_ii) if ii_val is not None else None,
         "indices": {},
         "missing": {},
+        "usage": (read_json(run_dir / "usage.json").get("engines")
+                  if (run_dir / "usage.json").exists() else None),
     }
 
     ii = cfg["intelligence_index"]
@@ -299,6 +301,37 @@ def write_report(run_dir: Path, profile_label: str, tier: str, data: dict,
             flag = " ⚠" if (h["null"] + h["empty"] + h["unparsed"]) / h["n"] > 0.05 else ""
             md.append(f"| {name}{flag} | {h['n']} | {pct('null')} | {pct('empty')} "
                       f"| {pct('unparsed')} |")
+        md.append("")
+
+    if data.get("usage"):
+        md.append("## Tokens and latency")
+        md.append("")
+        md.append("Measured by OpenII's local relay. Reasoning tokens are only "
+                  "counted where the server reports them. Tau2 counts include the "
+                  "user simulator and judges, which run on the same endpoint.")
+        md.append("")
+        md.append("| Engine | Requests | Errors | Input tokens | Output tokens | "
+                  "Reasoning tokens | Latency p50 / p95 | Wall time |")
+        md.append("|---|---|---|---|---|---|---|---|")
+        tot = {"requests": 0, "errors": 0, "input_tokens": 0, "output_tokens": 0,
+               "reasoning_tokens": 0}
+        for eng, u in data["usage"].items():
+            for k in tot:
+                tot[k] += u.get(k, 0)
+            lat = (f"{u['latency_p50_s']:.1f} s / {u['latency_p95_s']:.1f} s"
+                   if u.get("latency_p50_s") is not None else "-")
+            wall = f"{u['wall_seconds'] / 3600:.2f} h" if u.get("wall_seconds") else "-"
+            md.append(f"| {eng} | {u.get('requests', 0):,} | {u.get('errors', 0):,} "
+                      f"| {u.get('input_tokens', 0):,} | {u.get('output_tokens', 0):,} "
+                      f"| {u.get('reasoning_tokens', 0):,} | {lat} | {wall} |")
+        md.append(f"| **total** | {tot['requests']:,} | {tot['errors']:,} "
+                  f"| {tot['input_tokens']:,} | {tot['output_tokens']:,} "
+                  f"| {tot['reasoning_tokens']:,} | | |")
+        no_usage = sum(u.get("no_usage", 0) for u in data["usage"].values())
+        if no_usage:
+            md.append("")
+            md.append(f"{no_usage:,} successful responses carried no `usage` field, "
+                      f"so token totals are a lower bound.")
         md.append("")
 
     if data.get("missing"):

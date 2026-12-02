@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import argparse
 import sys
+import time
 from pathlib import Path
 
 from . import report as report_mod
@@ -16,6 +17,7 @@ from .common import (
     run_dir_for,
     write_json,
 )
+from .prefetch import prefetch, recorded_revisions
 from .runners import RUNNERS
 from .tiers import TIERS, get_tier
 
@@ -62,6 +64,7 @@ def cmd_run(args) -> int:
         return 2
     prof.with_reasoning(args.reasoning)
     prof.timeout_scale = args.timeout_scale
+    prof.offline = args.offline
 
     engines = list(ENGINES)
     if args.only:
@@ -91,20 +94,39 @@ def cmd_run(args) -> int:
         "engines": all_engines,
         "concurrency": prof.concurrency,
         "notes": prof.notes,
+        "offline": prof.offline,
+        "datasets": recorded_revisions(),
     }
     write_json(out / "run_config.json", cfg)
     print(f"[openii] run dir: {out}")
     print(f"[openii] reasoning: {prof.reasoning.describe()}")
 
+    meter = None
+    if not args.no_meter:
+        from .common import _merged_ca_bundle
+        from .meter import Meter
+        meter = Meter(prof.base_root,
+                      _merged_ca_bundle(prof.ca_bundle) if prof.ca_bundle else None,
+                      timeout=max(prof.timeout(k) for k in ("lm_task", "tau3_domain"))).start()
+        print(f"[openii] metering tokens/latency via 127.0.0.1:{meter.port}")
+
     failures: list[str] = []
-    for name in engines:
-        runner = RUNNERS[name]
-        print(f"\n[openii] === {name} ===")
-        try:
-            runner.run(prof, tier, out)
-        except Exception as e:  # keep going; report marks what's missing
-            failures.append(f"{name}: {e}")
-            print(f"[openii] {name} FAILED: {e}", file=sys.stderr)
+    wall: dict[str, float] = {}
+    try:
+        for name in engines:
+            runner = RUNNERS[name]
+            print(f"\n[openii] === {name} ===")
+            t0 = time.monotonic()
+            try:
+                runner.run(prof.via(meter.url(name)) if meter else prof, tier, out)
+            except Exception as e:  # keep going; report marks what's missing
+                failures.append(f"{name}: {e}")
+                print(f"[openii] {name} FAILED: {e}", file=sys.stderr)
+            wall[name] = time.monotonic() - t0
+    finally:
+        if meter:
+            meter.save(out, wall)
+            meter.stop()
 
     data = report_mod.compute(out)
     rp = report_mod.write_report(out, prof.label, tier.name, data, cfg)
@@ -114,6 +136,14 @@ def cmd_run(args) -> int:
         print("[openii] warnings:", *failures, sep="\n  ")
         return 1
     return 0
+
+
+def cmd_prefetch(args) -> int:
+    tier = get_tier(args.tier)
+    prof = Profile.load(args.profile) if args.profile else None
+    engines = [e.strip() for e in args.only.split(",")] if args.only else list(ENGINES)
+    res = prefetch(tier, prof, engines, args.swe_images)
+    return 1 if res["failures"] else 0
 
 
 def cmd_report(args) -> int:
@@ -172,9 +202,21 @@ def main(argv=None) -> int:
                    help="ad-hoc: how the endpoint switches reasoning "
                         "(default: qwen if the model id contains 'qwen', else none)")
     r.add_argument("--ca-bundle", help="ad-hoc: extra CA certificate (PEM) to trust")
+    r.add_argument("--offline", action="store_true",
+                   help="use only locally cached HuggingFace data (run bin/prefetch first)")
+    r.add_argument("--no-meter", action="store_true",
+                   help="call the endpoint directly (no token/latency accounting)")
     r.add_argument("--timeout-scale", type=float, default=1.0,
                    help="multiply every engine time limit (e.g. 3 for a slow endpoint)")
     r.set_defaults(fn=cmd_run)
+
+    pf = sub.add_parser("prefetch", help="download a tier's datasets ahead of a run")
+    pf.add_argument("--tier", default="standard", choices=sorted(TIERS))
+    pf.add_argument("--profile", help="profile for HF token / CA bundle (optional)")
+    pf.add_argument("--only", help="comma list of engines: lm,swe,tau3,terminal")
+    pf.add_argument("--swe-images", action="store_true",
+                    help="also pull the tier's SWE-bench Docker images (large)")
+    pf.set_defaults(fn=cmd_prefetch)
 
     p = sub.add_parser("report", help="re-score a finished run (no API calls)")
     p.add_argument("run_dir", nargs="?", help="run dir (default: most recent)")
