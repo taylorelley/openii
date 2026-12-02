@@ -20,7 +20,7 @@ x-proxy: &proxy
 
 services:
   dind:
-    image: docker:28.5.2-dind
+    image: docker:28.5.2-dind@sha256:2a232a42256f70d78e3cc5d2b5d6b3276710a0de0596c145f627ecfae90282ac
     # the daemon's TLS certificate is issued for its hostname; clients
     # connect to tcp://dind:2376, so the names must match
     hostname: dind
@@ -58,7 +58,9 @@ services:
         HTTP_PROXY: ${HTTP_PROXY:-}
         HTTPS_PROXY: ${HTTPS_PROXY:-}
         NO_PROXY: ${NO_PROXY:-}
-    image: openii:local
+    # OPENII_IMAGE=ghcr.io/<owner>/openii:latest uses a published image
+    # (bin/openii-docker pull) instead of building locally
+    image: ${OPENII_IMAGE:-openii:local}
     # tini as PID 1: reaps orphaned engine processes and forwards signals
     init: true
     # API keys: either `-e NAME` on `docker compose run` (bin/openii-docker

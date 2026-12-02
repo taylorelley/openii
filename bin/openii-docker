@@ -5,6 +5,7 @@
 #   bin/openii-docker report [results/<profile>/<tier>/<run>]
 #   bin/openii-docker profiles | test | shell
 #   bin/openii-docker build          # (re)build the image
+#   bin/openii-docker pull           # fetch the published image (set OPENII_IMAGE)
 #   bin/openii-docker down           # stop the daemon (add -v to drop its images)
 #
 # Env vars named by the profile's api_key_env / hf_token_env (or ad-hoc
@@ -16,6 +17,7 @@ mkdir -p results
 
 case "${1:-}" in
   build) shift; exec docker compose build "$@" ;;
+  pull)  shift; exec docker compose pull "$@" openii ;;
   down)  shift; exec docker compose down "$@" ;;
 esac
 
@@ -47,5 +49,8 @@ for a in "$@"; do
   esac
   prev="$a"
 done
+
+# files written into ./results are handed back to you afterwards
+envs+=(-e "OPENII_HOST_UID=$(id -u)" -e "OPENII_HOST_GID=$(id -g)")
 
 exec docker compose run --rm ${envs[@]+"${envs[@]}"} openii ${args[@]+"${args[@]}"}

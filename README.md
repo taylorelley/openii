@@ -7,9 +7,11 @@ Legal, Healthcare & Medical, Engineering, Economics) using AA's published
 component weightings with local, reproducible substitute benchmarks.
 
 > **Run it on a disposable host.** HumanEval executes model-written code
-> in-process on the eval host (that is how the benchmark scores). SWE-bench
-> agents and Terminal-Bench tasks run inside Docker containers, but they still
-> need a working Docker daemon on the host. Use a dedicated VM or container
+> (that is how the benchmark scores). SWE-bench agents and Terminal-Bench
+> tasks run inside Docker containers. In the Docker setup below, the
+> model-written code runs as an unprivileged user that cannot reach the Docker
+> daemon; on a plain host install it runs as you. Either way it has network
+> access and can see the model API key, so use a dedicated VM or container
 > host with no access to anything you care about.
 
 ## Quick start
@@ -23,6 +25,7 @@ bin/run --profile my-model --tier smoke       # sanity check + rough numbers
 bin/run --profile my-model --tier standard    # the quoted number
 bin/run --profile my-model --tier standard --reasoning on   # same, thinking enabled
 bin/report                                    # re-score the newest run (no API calls)
+bin/compare results/.../runA results/.../runB # side by side, with significance
 ```
 
 Ad-hoc endpoint (no profile file needed):
@@ -35,7 +38,33 @@ bin/run --base-url http://10.0.0.5:8000/v1/chat/completions --model my-model \
 Ad-hoc runs also take `--reasoning-style qwen|openai|none` and `--ca-bundle`.
 
 Reports land in `results/<profile>/<tier>/<timestamp>_reasoning-<level>/`:
-`report.md` (human), `index.json` (machine).
+`report.md` (human), `index.json` (machine), `usage.json` (tokens/latency),
+plus each engine's raw output and per-question logs.
+
+## What the report contains
+
+- **Indexes with 95% confidence intervals.** Each benchmark's standard error
+  (from lm-eval and tau2, or an Agresti-Coull estimate for pass/fail
+  benchmarks) feeds a seeded parametric bootstrap through the scoring curve
+  and index formulas. Wide intervals mean the benchmark is too small to
+  separate close results (Terminal-Bench has 10 tasks; AIME 25 questions).
+- **Response health.** lm tasks log every question (`--log_samples`); the
+  report lists tasks where replies had no content, were empty, or had no
+  extractable answer. High rates usually mean a setup problem (token budget,
+  reasoning output in the wrong field, answer format), not a knowledge gap.
+- **Tokens and latency** per engine: requests, errors, input/output/reasoning
+  tokens, latency p50/p95, wall time. Measured by a local relay that sits
+  between the engines and your endpoint (`--no-meter` to bypass it).
+- **SWE-bench infrastructure failures** (environment problems, not the
+  model's fault) are listed in `swe.json` and printed as warnings.
+
+## Comparing runs
+
+`bin/compare RUN_A RUN_B [--out FILE]` re-scores both runs and shows indexes
+and benchmarks side by side. A difference is marked significant when it is
+larger than 1.96 times the combined standard error; with many rows, about
+one in 20 is flagged by chance. It warns when the runs used different tiers
+or sample sizes.
 
 ## Running in Docker (Docker-in-Docker)
 
@@ -51,9 +80,31 @@ export MY_MODEL_API_KEY=sk-...
 bin/openii-docker run --profile my-model --tier smoke     # results in ./results
 bin/openii-docker run --profile my-model --tier smoke --reasoning on
 bin/openii-docker report                                  # re-score newest run
-bin/openii-docker test                                    # offline unit tests
+bin/openii-docker compare results/A results/B             # compare two runs
+bin/openii-docker prefetch --tier standard                # download datasets ahead
+bin/openii-docker selftest                                # check the whole setup
 bin/openii-docker down -v                                 # stop daemon, drop its images
 ```
+
+Using a published image instead of building (see `.github/workflows/publish.yml`):
+
+```bash
+export OPENII_IMAGE=ghcr.io/<owner>/openii:latest
+bin/openii-docker pull
+```
+
+- `selftest` runs the unit tests, end-to-end engine tests against a fake
+  model server (lm engine through the meter, a real tau2 simulation), the
+  Docker plumbing each engine relies on, and the credential-isolation
+  checks. It needs one small image (`alpine:3.20`) in the daemon. CI runs it
+  on every push.
+- **Isolation:** lm-eval (which executes HumanEval's model-written code)
+  runs as the unprivileged `nobody` user with no-new-privileges. The Docker
+  client certificates are mounted under `/root`, which that user cannot
+  enter, so generated code cannot drive the privileged Docker-in-Docker
+  daemon; the daemon's CA key is not mounted into the OpenII container at
+  all. The model API key is still visible to that process (lm-eval needs
+  it), and it has network access.
 
 - `bin/openii-docker` wraps `docker compose run`. It passes through the env
   vars named by the profile's `api_key_env` and `hf_token_env` (or ad-hoc
@@ -67,13 +118,17 @@ bin/openii-docker down -v                                 # stop daemon, drop it
   `docker/certs/` **before building**. They are trusted when the image is
   built, inside the OpenII container, by the Docker-in-Docker daemon (image
   pulls), and in Terminal-Bench task containers. Inside the container they
-  replace the profile's `ca_bundle` path, which is a host path.
+  replace the profile's `ca_bundle` path, which is a host path. They are
+  also mounted at run time, so a published image built without your CA
+  still trusts it.
   `HTTP_PROXY`, `HTTPS_PROXY` and `NO_PROXY` from your shell are passed to
   the build and to both containers (`*.crt` files there are git-ignored).
 - If the proxy only listens on the host (e.g. `127.0.0.1:3128`), build with
   `OPENII_BUILD_NETWORK=host bin/openii-docker build`. The build needs
   GitHub and PyPI only (no OS package mirror). At run time the containers
   must reach the proxy by an address other than `127.0.0.1`.
+- Base images are pinned by digest as well as tag (`docker/Dockerfile`,
+  `docker-compose.yml`), so rebuilds start from identical bases.
 - The image is about 2.6 GB. It is built in two stages (engines are
   provisioned in the full Python image, then copied into the slim one without
   git or uv); packages shared by the four engine environments are stored
@@ -82,8 +137,8 @@ bin/openii-docker down -v                                 # stop daemon, drop it
   kept: every run loads it). The lm-eval environment omits the `hf` extra: OpenII only
   calls models over an API, and that extra pulls PyTorch with CUDA (about
   5 GB). Host installs via `bin/setup.sh` skip it too.
-- Files in `./results` are written by root inside the container, so they are
-  owned by root on the host.
+- Files in `./results` are handed back to your user when a command finishes
+  (`bin/openii-docker` passes your UID/GID).
 - Why the shared results mount: Terminal-Bench bind-mounts log directories
   from the run folder into its task containers, and the daemon resolves those
   paths on its own filesystem. `docker-compose.yml` therefore mounts
@@ -151,12 +206,12 @@ comparable; each level gets its own run directory.
 | Math | aime24, aime25, minerva_math | 25 + 25 + up to 500 per subject (7 subjects, so up to 3,500) |
 | Expert knowledge | gpqa_diamond_cot_n_shot | 198 |
 | Reasoning | bbh_fewshot | up to 300 per subtask (27 subtasks: several thousand samples) |
-| Coding | humaneval | 164 |
+| Coding | HumanEval+ (EvalPlus: HumanEval with far more tests per problem) | 164 |
 | Instruction following | ifeval (leaderboard_instruction_following) | 400 |
 | Agentic coding | SWE-bench Lite (mini-swe-agent in per-instance Docker) | 100 (fixed id list) |
 | Tool use / agentic | tau2-bench (tau3) airline + retail | 50 + 50 |
 | Terminal agency | Terminal-Bench (terminus-2) | 10 (fixed task list) |
-| Domain knowledge | generative MMLU subjects (business, law, health, engineering, economics) | up to 150 each |
+| Domain knowledge | MMLU-Pro (business, law, health, engineering, computer science, economics; 10 options, chain of thought) | up to 150 each |
 | Non-hallucination | abstention probe (custom: 24 made-up + 24 answerable questions) | 48 |
 | Long context | longbench (hotpotqa + 2wikimqa, generative F1) | 50 + 50 |
 
@@ -183,8 +238,8 @@ floor (0 points) and an anchor (100 points):
     score = clip(100 * (logit(p) - logit(floor)) / (logit(anchor) - logit(floor)), 0, 100)
 
 - anchor = 0.99 (`score_anchor`).
-- floor = chance level for multiple-choice benchmarks (25% for GPQA and MMLU,
-  50% for the balanced abstention probe), else `score_floor` (1%).
+- floor = chance level for multiple-choice benchmarks (25% for GPQA, 10% for
+  MMLU-Pro, 50% for the balanced abstention probe), else `score_floor` (1%).
 
 Intelligence Index = geometric mean of its components. Industry index =
 weighted mean of its components with AA weights (re-normalised over the
@@ -196,6 +251,37 @@ a geometric mean, one weak component (AIME, SWE-bench or Terminal-Bench on a
 mid-size model) pulls the whole index to about 0. To reproduce it anyway, set
 `score_floor: 0.5` and remove the `chance` block in `weights.yaml`.
 `score_mode: linear` gives a straight-line scale with the same floors.
+
+## Time limits
+
+Each engine step has a wall-clock limit; a hung step is killed (with its
+whole process tree) and reported as failed, and the run continues.
+
+| Step | Default |
+|---|---|
+| one lm task | 4 h |
+| one tau2 domain | 8 h |
+| SWE-bench agent batch | 24 h |
+| SWE-bench evaluation | 8 h |
+| Terminal-Bench run | 8 h |
+
+Defaults double when reasoning is on. Override per profile with
+`timeouts: {lm_task: 7200, ...}` (seconds), or scale them all with
+`bin/run ... --timeout-scale 3`.
+
+## Offline runs and dataset versions
+
+```bash
+bin/prefetch --tier standard --profile my-model   # profile only for HF token / CA
+bin/prefetch --tier standard --swe-images         # also the SWE-bench images (large)
+bin/run --profile my-model --tier standard --offline
+```
+
+`prefetch` downloads the lm tasks' datasets and scorer files, the SWE-bench
+Lite and Terminal-Bench datasets, and records each Hugging Face dataset's
+exact revision. Every run copies those revisions into `run_config.json`, so a
+result can be traced to the data it used. `--offline` stops the engines from
+contacting the Hugging Face Hub at all.
 
 ## Re-running and resuming
 
@@ -220,6 +306,8 @@ mid-size model) pulls the whole index to about 0. To reproduce it anyway, set
 - SWE-bench agents run through `mini-extra swebench`: each instance runs in
   its official SWE-bench Docker image (the same environment the evaluation
   uses), with a 100-step limit. The images are pulled from Docker Hub.
+  Evaluation uses `swebench eval princeton-nlp/SWE-bench_Lite` (swebench 5.x
+  has no `lite` alias) and reads its JSON report.
 - The tau2-bench NL-assertion judge honours `TAU2_NL_JUDGE_MODEL` and
   `TAU2_NL_JUDGE_ARGS` (a local patch, `bin/patch_tau2.py`, applied by
   `setup.sh`) so all judge roles run on the profile's endpoint.
@@ -228,12 +316,18 @@ mid-size model) pulls the whole index to about 0. To reproduce it anyway, set
 
 ## Tests
 
-Offline unit tests for scoring, result parsers, command construction and the
-CLI (no endpoint, no Docker):
+Offline unit tests for scoring, result parsers, command construction, the
+meter and the CLI (no endpoint, no Docker):
 
 ```bash
 uv run --no-project --with pytest --with pyyaml --with datasets pytest -q
 ```
 
-Lint: `uvx ruff check .`. CI runs both on every push
-(`.github/workflows/tests.yml`).
+`tests/integration/` runs the engines end to end against a fake model
+server; those tests skip unless the engines are installed (after
+`bin/setup.sh`, or inside the image via `bin/openii-docker selftest`).
+
+Lint: `uvx ruff check .`. CI (`.github/workflows/tests.yml`) runs lint and
+tests on Python 3.12 and 3.13, validates the Docker files, and builds the
+image and runs the self-test. `.github/workflows/publish.yml` publishes the
+image to GitHub Container Registry on pushes to `main` and version tags.

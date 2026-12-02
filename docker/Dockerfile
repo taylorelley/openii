@@ -4,12 +4,16 @@
 # Two stages: engines are provisioned in the full Python image (it has git, so
 # no OS package mirror is needed), then copied into the slim image of the SAME
 # Python version, so the venvs' interpreter links stay valid.
-ARG PYTHON_VERSION=3.12.16
+#
+# Base images are pinned by digest (multi-arch index) as well as tag, so a
+# rebuild gets byte-identical bases. Both Python images must be the same
+# version. To update: pull the new tags, then
+#   docker image inspect --format '{{index .RepoDigests 0}}' IMAGE:TAG
 
-FROM docker:28.5.2-cli AS dockercli
+FROM docker:28.5.2-cli@sha256:625d9431a9f54c5a2bc90f24f0e1c3d55b1349fd857dd85035f98c2c9acbdd4d AS dockercli
 
 # ---------------------------------------------------------------- builder --
-FROM python:${PYTHON_VERSION}-bookworm AS builder
+FROM python:3.12.16-bookworm@sha256:5f0cc9bc924d72614831d2b1575de5d7c4114609a0d42ca60dfc2f0abca10dd6 AS builder
 
 # Extra CAs (e.g. a TLS-inspecting proxy): drop *.crt files into docker/certs/
 # before building. Trusted here (git, uv, pip) and in the runtime image.
@@ -42,7 +46,7 @@ RUN bin/setup.sh \
  && test -d multilingual/en
 
 # ---------------------------------------------------------------- runtime --
-FROM python:${PYTHON_VERSION}-slim-bookworm
+FROM python:3.12.16-slim-bookworm@sha256:44cf1793efa7c7a476bb0f2cff81443f4a072c90c1cb127e2924933daa3e8c64
 
 # docker CLI + compose/buildx plugins (Terminal-Bench drives `docker compose`)
 COPY --from=dockercli /usr/local/bin/docker /usr/local/bin/docker

@@ -33,10 +33,15 @@ fi
 # One trust store for Python/OpenSSL clients: system CAs (incl. docker/certs)
 # + the Docker-in-Docker CA. requests lets REQUESTS_CA_BUNDLE override the CA
 # the Docker SDK sets for a TLS daemon, so the DinD CA must be in it.
-if [ -n "${DOCKER_CERT_PATH:-}" ] && [ -f "$DOCKER_CERT_PATH/ca.pem" ]; then
-  cat /etc/ssl/certs/ca-certificates.crt "$DOCKER_CERT_PATH/ca.pem" > /tmp/openii-trust.pem
-  export SSL_CERT_FILE=/tmp/openii-trust.pem REQUESTS_CA_BUNDLE=/tmp/openii-trust.pem
-fi
+# docker/certs is also mounted at run time, so a published image (built
+# without your CA) still trusts it.
+{
+  cat /etc/ssl/certs/ca-certificates.crt
+  [ -n "${OPENII_CA_BUNDLE:-}" ] && cat "$OPENII_CA_BUNDLE"
+  [ -n "${DOCKER_CERT_PATH:-}" ] && [ -f "$DOCKER_CERT_PATH/ca.pem" ] && cat "$DOCKER_CERT_PATH/ca.pem"
+  true
+} > /tmp/openii-trust.pem 2>/dev/null
+export SSL_CERT_FILE=/tmp/openii-trust.pem REQUESTS_CA_BUNDLE=/tmp/openii-trust.pem
 
 # lm-eval (which executes HumanEval's model-written code) runs as this
 # unprivileged user: it cannot read the Docker client key under /root, so
@@ -48,15 +53,30 @@ if [ "$(id -u)" = 0 ] && id nobody >/dev/null 2>&1; then
   chown "$OPENII_SANDBOX_UID:$OPENII_SANDBOX_GID" "$OPENII_SANDBOX_HOME"
 fi
 
+# Hand ./results back to the host user afterwards (bin/openii-docker passes
+# OPENII_HOST_UID/GID); otherwise files would be owned by root on the host.
+run_cmd() {
+  if [ -z "${OPENII_HOST_UID:-}" ] || [ "$(id -u)" != 0 ]; then
+    exec "$@"
+  fi
+  "$@" &
+  local child=$!
+  trap 'kill -TERM "$child" 2>/dev/null' TERM INT
+  wait "$child"; local rc=$?
+  wait "$child" 2>/dev/null  # if a signal interrupted the first wait
+  chown -R "$OPENII_HOST_UID:${OPENII_HOST_GID:-$OPENII_HOST_UID}" results 2>/dev/null || true
+  exit "$rc"
+}
+
 case "${1:-}" in
   run|prefetch)
     wait_for_docker
-    exec .venv/bin/python -m openii.cli "$@" ;;
+    run_cmd .venv/bin/python -m openii.cli "$@" ;;
   report|profiles)
-    exec .venv/bin/python -m openii.cli "$@" ;;
+    run_cmd .venv/bin/python -m openii.cli "$@" ;;
   compare)
     shift
-    exec .venv/bin/python -m openii.compare "$@" ;;
+    run_cmd .venv/bin/python -m openii.compare "$@" ;;
   selftest)
     wait_for_docker
     exec docker/selftest.sh ;;
