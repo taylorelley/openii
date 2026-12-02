@@ -5,7 +5,7 @@ official SWE-bench docker image (the same environment the evaluation uses),
 so model-issued shell commands never run on the host. Predictions are saved
 per instance as they finish, and a re-run into the same run dir skips
 instances already predicted.
-Eval: `swebench eval lite` in docker (resolved %).
+Eval: `swebench eval princeton-nlp/SWE-bench_Lite` in docker (resolved %).
 """
 
 from __future__ import annotations
@@ -16,7 +16,7 @@ from pathlib import Path
 
 import yaml
 
-from ..common import ROOT, Profile, ensure_bin, read_json, sh, write_json
+from ..common import ROOT, Profile, ensure_bin, read_json, sh, timeout_msg, write_json
 
 SWE = ROOT / "vendor" / "swe-bench"
 VENV = SWE / ".venv"
@@ -90,12 +90,40 @@ def _load_preds(agent_dir: Path, ids: list[str], model: str) -> list[dict]:
     return rows
 
 
-def _parse_resolved(text: str) -> int | None:
-    resolved = None
-    for line in text.splitlines():
-        if "Instances resolved:" in line:
-            resolved = int(line.split("Instances resolved:")[1].strip().split("/")[0])
-    return resolved
+RUN_ID = "openii"
+
+
+def _eval_cmd(preds: Path, ids: list[str], workers: int, report_dir: Path,
+              timeout_s: int = 1800) -> list[str]:
+    """`swebench eval` for our predictions. swebench 5.x has no `lite` alias
+    (only full/verified/multilingual/multimodal); a HuggingFace id passes
+    through untouched, so name the dataset in full."""
+    return [
+        str(VENV / "bin" / "swebench"), "eval", DATASET,
+        "--split", SPLIT,
+        "-p", str(preds),
+        "--run-id", RUN_ID,
+        "--report-dir", str(report_dir),
+        "-t", str(timeout_s),
+        *sum((["-i", i] for i in ids), []),
+        "-j", str(workers),
+    ]
+
+
+def _parse_report(report_dir: Path, model: str) -> dict:
+    """Read swebench's JSON report (<model>.<run_id>.json)."""
+    path = report_dir / f"{model.replace('/', '__')}.{RUN_ID}.json"
+    if not path.exists():
+        raise FileNotFoundError(str(path))
+    r = read_json(path)
+    return {
+        "resolved_ids": r.get("resolved_ids", []),
+        "error_ids": r.get("error_ids", []),
+        "infra_failure_ids": r.get("infra_failure_ids", []),
+        "failure_reasons": r.get("failure_reasons", {}),
+        "empty_patch_ids": r.get("empty_patch_ids", []),
+        "report": str(path),
+    }
 
 
 def run(profile: Profile, tier, out: Path) -> None:
@@ -118,9 +146,12 @@ def run(profile: Profile, tier, out: Path) -> None:
         "-c", str(_bundled_config()),
         "-c", str(_mswea_config(profile, out)),
     ]
-    r = sh(cmd, cwd=out / NAME, env=_agent_env(profile), log=out / NAME / "agent.log")
+    limit = profile.timeout("swe_agent")
+    r = sh(cmd, cwd=out / NAME, env=_agent_env(profile), log=out / NAME / "agent.log",
+           timeout=limit)
     if r.returncode != 0:
-        print(f"[swe] agent batch exited rc={r.returncode}; collecting what finished")
+        print(f"[swe] agent batch {timeout_msg(r, limit)}; collecting what finished "
+              f"(unfinished instances score as unresolved)")
 
     rows = _load_preds(agent_dir, ids, profile.litellm_model)
     preds = out / NAME / "preds.jsonl"
@@ -144,20 +175,24 @@ def run(profile: Profile, tier, out: Path) -> None:
         return
 
     print(f"[swe] swebench eval (docker) on {len(ids)} instances ...")
-    r = sh([
-        str(VENV / "bin" / "swebench"), "eval", "lite",
-        "-p", str(preds),
-        *sum((["-i", i] for i in ids), []),
-        "-j", str(max(1, profile.concurrency // 2)),
-    ], cwd=out / NAME, log=out / NAME / "eval.log")
-    resolved = _parse_resolved((out / NAME / "eval.log").read_text(errors="replace"))
-    if resolved is None:
+    report_dir = out / NAME / "eval"
+    limit = profile.timeout("swe_eval")
+    r = sh(_eval_cmd(preds, ids, max(1, profile.concurrency // 2), report_dir),
+           cwd=out / NAME, log=out / NAME / "eval.log", timeout=limit)
+    try:
+        rep = _parse_report(report_dir, profile.litellm_model)
+    except FileNotFoundError as e:
         raise RuntimeError(
-            "swebench eval did not report resolved count; see "
-            f"{out/NAME/'eval.log'} (rc={r.returncode})"
-        )
+            f"swebench eval wrote no report ({e}); see {out/NAME/'eval.log'} "
+            f"({timeout_msg(r, limit)})"
+        ) from None
+    resolved = len(set(rep["resolved_ids"]) & set(ids))
     value = resolved / len(ids)
     print(f"[swe] resolved {resolved}/{len(ids)} = {value:.3f}")
+    if rep["infra_failure_ids"]:
+        print(f"[swe] WARNING: {len(rep['infra_failure_ids'])} instance(s) failed for "
+              f"infrastructure reasons (counted as unresolved): {rep['infra_failure_ids']}")
     write_json(out / f"{NAME}.json", {"engine": NAME, "benchmarks": {"swebench": {
-        "value": value, "n": len(ids), "detail": detail | {"resolved": resolved},
+        "value": value, "n": len(ids),
+        "detail": detail | {"resolved": resolved} | rep,
     }}})

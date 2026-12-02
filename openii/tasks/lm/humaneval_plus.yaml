@@ -1,0 +1,6 @@
+# HumanEval+ (EvalPlus: the HumanEval problems with ~80x more tests) for chat
+# models. The bundled humaneval_plus includes the bundled completion-style
+# humaneval.yaml; this one includes OpenII's chat override next to it.
+include: humaneval.yaml
+task: humaneval_plus
+dataset_path: evalplus/humanevalplus

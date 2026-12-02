@@ -37,6 +37,16 @@ if [ -n "${DOCKER_CERT_PATH:-}" ] && [ -f "$DOCKER_CERT_PATH/ca.pem" ]; then
   export SSL_CERT_FILE=/tmp/openii-trust.pem REQUESTS_CA_BUNDLE=/tmp/openii-trust.pem
 fi
 
+# lm-eval (which executes HumanEval's model-written code) runs as this
+# unprivileged user: it cannot read the Docker client key under /root, so
+# generated code cannot drive the privileged Docker-in-Docker daemon.
+if [ "$(id -u)" = 0 ] && id nobody >/dev/null 2>&1; then
+  export OPENII_SANDBOX_UID="$(id -u nobody)" OPENII_SANDBOX_GID="$(id -g nobody)"
+  export OPENII_SANDBOX_HOME=/cache/sandbox
+  mkdir -p "$OPENII_SANDBOX_HOME"
+  chown "$OPENII_SANDBOX_UID:$OPENII_SANDBOX_GID" "$OPENII_SANDBOX_HOME"
+fi
+
 case "${1:-}" in
   run)
     wait_for_docker
@@ -46,7 +56,7 @@ case "${1:-}" in
   test)
     shift
     exec .venv/bin/python -m pytest -q "$@" ;;
-  shell|bash)
+  shell)
     exec bash ;;
   ""|-h|--help)
     exec .venv/bin/python -m openii.cli --help ;;

@@ -21,6 +21,25 @@ class ConfigError(RuntimeError):
     pass
 
 
+# Per-step wall-clock limits (seconds). A hung engine is killed (whole
+# process group) and reported as failed; the rest of the run continues.
+DEFAULT_TIMEOUTS = {
+    "lm_task": 4 * 3600,       # one lm-eval task
+    "tau3_domain": 8 * 3600,   # one tau2 domain
+    "swe_agent": 24 * 3600,    # the whole SWE-bench agent batch
+    "swe_eval": 8 * 3600,      # swebench docker evaluation
+    "terminal": 8 * 3600,      # the Terminal-Bench run
+}
+
+
+def _check_timeouts(d: dict, who: str) -> dict:
+    bad = set(d) - set(DEFAULT_TIMEOUTS)
+    if bad:
+        raise ConfigError(f"profile '{who}': unknown timeouts {sorted(bad)} "
+                          f"(have: {sorted(DEFAULT_TIMEOUTS)})")
+    return {k: float(v) for k, v in d.items()}
+
+
 REASONING_LEVELS = ("off", "on", "minimal", "low", "medium", "high")
 
 # Request-body fields per reasoning level, by server convention. Fields are
@@ -140,6 +159,8 @@ class Profile:
     gen_cap: int | None = None  # clamp max_gen_toks for cap_gen tasks (API timeout)
     hf_token_env: str | None = None  # env var with an HF token (gated datasets: GPQA)
     notes: str = ""
+    timeouts: dict = field(default_factory=dict)  # seconds, overrides DEFAULT_TIMEOUTS
+    timeout_scale: float = 1.0  # CLI --timeout-scale
 
     @classmethod
     def load(cls, name: str) -> Profile:
@@ -165,6 +186,7 @@ class Profile:
             gen_cap=int(d["gen_cap"]) if d.get("gen_cap") else None,
             hf_token_env=d.get("hf_token_env"),
             notes=d.get("notes", ""),
+            timeouts=_check_timeouts(d.get("timeouts") or {}, name),
         )
         if not prof.api_key:
             if prof.api_key_env:
@@ -206,6 +228,14 @@ class Profile:
         )
         prof.reasoning.validate()
         return prof
+
+    def timeout(self, key: str) -> float:
+        """Wall-clock limit in seconds for one engine step. Defaults double
+        when reasoning is on (much longer generations)."""
+        base = self.timeouts.get(key)
+        if base is None:
+            base = DEFAULT_TIMEOUTS[key] * (2 if self.reasoning.on else 1)
+        return float(base) * self.timeout_scale
 
     def with_reasoning(self, level: str | None) -> Profile:
         """Override the reasoning level (CLI --reasoning)."""
@@ -305,19 +335,53 @@ def read_json(path: Path):
     return json.loads(path.read_text())
 
 
+TIMEOUT_RC = 124  # same convention as coreutils `timeout`
+
+
 def sh(cmd: list[str], cwd: Path | str, env: dict | None = None,
        log: Path | None = None, timeout: float | None = None) -> subprocess.CompletedProcess:
-    """Run a command, streaming output to `log` (and return the result)."""
+    """Run a command, streaming output to `log` (and return the result).
+
+    On timeout the command's whole process group is terminated (then killed
+    after a grace period), so helpers it spawned do not linger, and the
+    result has returncode TIMEOUT_RC. Containers started through a Docker
+    daemon are not children of the process; engines remove those themselves.
+    """
+    import signal
+
     if log is not None:
         log.parent.mkdir(parents=True, exist_ok=True)
     fh = open(log, "ab") if log else open(os.devnull, "ab")
     with fh:
         fh.write(("$ " + " ".join(cmd) + "\n").encode())
         fh.flush()
-        return subprocess.run(
-            cmd, cwd=cwd, env=env, stdout=fh, stderr=subprocess.STDOUT,
-            text=False, timeout=timeout,
-        )
+        proc = subprocess.Popen(cmd, cwd=cwd, env=env, stdout=fh,
+                                stderr=subprocess.STDOUT, start_new_session=True)
+        try:
+            rc = proc.wait(timeout=timeout)
+        except subprocess.TimeoutExpired:
+            fh.write(f"\n[openii] TIMEOUT after {timeout:.0f}s: terminating\n".encode())
+            fh.flush()
+            for sig, grace in ((signal.SIGTERM, 30), (signal.SIGKILL, 10)):
+                try:
+                    os.killpg(proc.pid, sig)
+                except ProcessLookupError:
+                    break
+                try:
+                    proc.wait(timeout=grace)
+                    break
+                except subprocess.TimeoutExpired:
+                    continue
+            rc = TIMEOUT_RC
+        except BaseException:
+            os.killpg(proc.pid, signal.SIGKILL)  # e.g. Ctrl-C: take the tree down too
+            raise
+        return subprocess.CompletedProcess(cmd, rc)
+
+
+def timeout_msg(r: subprocess.CompletedProcess, limit: float) -> str:
+    return (f"timed out after {limit / 3600:.1f} h" if r.returncode == TIMEOUT_RC
+            else f"rc={r.returncode}")
 
 
 def ensure_bin(path: Path) -> None:

@@ -54,8 +54,8 @@ def test_unknown_mode_and_bad_floor_rejected():
 
 
 def test_floor_for_patterns():
-    cfg = {"score_floor": 0.01, "chance": {"gpqa*": 0.25, "mmlu_*_generative": 0.25}}
-    assert report.floor_for("mmlu_management_generative", cfg) == 0.25
+    cfg = {"score_floor": 0.01, "chance": {"gpqa*": 0.25, "mmlu_pro_*": 0.1}}
+    assert report.floor_for("mmlu_pro_law", cfg) == 0.1
     assert report.floor_for("gpqa_diamond_cot_n_shot", cfg) == 0.25
     assert report.floor_for("aime24", cfg) == 0.01
     assert report.floor_for("aime24", {}) == 0.5  # no config: AA convention
@@ -81,7 +81,7 @@ def test_compute_and_report(tmp_path):
     # also covers: chance floors from weights.yaml, Floor column, reasoning line
     rd = _run_dir(tmp_path, {
         "lm": {"aime24": 0.99, "gpqa_diamond_cot_n_shot": 0.99, "bbh_fewshot": 0.99,
-               "humaneval": 0.99, "leaderboard_instruction_following": 0.99},
+               "humaneval_plus": 0.99, "leaderboard_instruction_following": 0.99},
         "swe": {"swebench": 0.99},
     })
     data = report.compute(rd)
@@ -104,8 +104,7 @@ def test_industry_weights_renormalise(tmp_path):
     # only two economics components present: 30 * 100 + 25 * 0 over 55
     # (gpqa at 20% is below its 25% chance floor -> 0)
     rd = _run_dir(tmp_path, {"lm": {
-        "mmlu_high_school_macroeconomics_generative": 0.99,
-        "mmlu_high_school_microeconomics_generative": 0.99,
+        "mmlu_pro_economics": 0.99,
         "gpqa_diamond_cot_n_shot": 0.2,
     }})
     econ = report.compute(rd)["indices"]["economics"]
@@ -141,3 +140,65 @@ def test_industry_weights_sum_to_100():
     w = yaml.safe_load(report.WEIGHTS_PATH.read_text())
     for key, spec in w["indices"].items():
         assert sum(c["weight"] for c in spec["components"]) == 100, key
+
+
+def test_mmlu_pro_floor_is_ten_percent():
+    w = yaml.safe_load(report.WEIGHTS_PATH.read_text())
+    assert report.floor_for("mmlu_pro_law", w) == 0.1
+
+
+# --- confidence intervals ---------------------------------------------------
+
+def test_std_error_sources():
+    # engine-supplied stderr wins
+    assert report.std_error(0.5, {"stderr": 0.04, "n": 100}) == 0.04
+    # Agresti-Coull for pass/fail with known n: never 0, even at 0% or 100%
+    assert report.std_error(1.0, {"n": 10}) > 0.05
+    assert report.std_error(0.0, {"n": 10}) > 0.05
+    assert report.std_error(0.5, {}) is None
+
+
+def _ci_run(tmp_path, n):
+    from openii.common import write_json
+    write_json(tmp_path / "lm.json", {"engine": "lm", "benchmarks": {
+        b: {"value": 0.7, "n": n} for b in
+        ("aime24", "gpqa_diamond_cot_n_shot", "bbh_fewshot", "humaneval_plus",
+         "leaderboard_instruction_following", "mmlu_pro_economics")}})
+    write_json(tmp_path / "swe.json", {"engine": "swe", "benchmarks": {
+        "swebench": {"value": 0.3, "n": n}}})
+    return report.compute(tmp_path)
+
+
+def test_bootstrap_intervals_contain_estimate_and_shrink_with_n(tmp_path):
+    small = _ci_run(tmp_path / "a", 20)
+    big = _ci_run(tmp_path / "b", 2000)
+    for d in (small, big):
+        lo, hi = d["intelligence_index_ci"]
+        assert lo <= d["intelligence_index"] <= hi
+        b = d["benchmarks"]["swebench"]
+        assert b["score_ci"][0] <= b["score"] <= b["score_ci"][1]
+        econ = d["indices"]["economics"]
+        assert econ["score_ci"][0] <= econ["score"] <= econ["score_ci"][1]
+    width = lambda d: d["intelligence_index_ci"][1] - d["intelligence_index_ci"][0]  # noqa: E731
+    assert width(big) < width(small) / 3
+
+
+def test_bootstrap_is_deterministic(tmp_path):
+    a = _ci_run(tmp_path / "a", 50)
+    b = _ci_run(tmp_path / "b", 50)
+    assert a["intelligence_index_ci"] == b["intelligence_index_ci"]
+
+
+def test_report_shows_ci_and_health(tmp_path):
+    from openii.common import write_json
+    write_json(tmp_path / "lm.json", {"engine": "lm", "benchmarks": {
+        "mmlu_pro_law": {"value": 0.4, "n": 100, "stderr": 0.05,
+                         "health": {"n": 100, "null": 12, "empty": 0, "unparsed": 3}},
+        "aime24": {"value": 0.2, "n": 25,
+                   "health": {"n": 25, "null": 0, "empty": 0, "unparsed": 0}}}})
+    data = report.compute(tmp_path)
+    md = report.write_report(tmp_path, "m", "smoke", data).read_text()
+    assert "40.0% ± 9.8" in md
+    assert "## Response health" in md and "mmlu_pro_law ⚠ | 100 | 12 (12%)" in md
+    assert "| aime24 |" not in md.split("## Response health")[1]  # healthy: not listed
+    assert "(95% CI " in md

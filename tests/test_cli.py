@@ -233,3 +233,42 @@ def test_ci_and_compose_yaml_parse():
         assert isinstance(d, dict), f
     wf = yaml.safe_load((common.ROOT / ".github/workflows/tests.yml").read_text())
     assert set(wf["jobs"]) >= {"test", "docker-config"}
+
+
+# --- timeouts -----------------------------------------------------------------
+
+def test_sh_timeout_kills_whole_process_tree(tmp_path):
+    import time as _t
+    pidfile = tmp_path / "child.pid"
+    t0 = _t.monotonic()
+    r = common.sh(["sh", "-c", f"sleep 60 & echo $! > {pidfile}; wait"],
+                  cwd=tmp_path, log=tmp_path / "x.log", timeout=1)
+    assert r.returncode == common.TIMEOUT_RC
+    assert _t.monotonic() - t0 < 20
+    child = int(pidfile.read_text())
+    _t.sleep(0.2)
+    # the grandchild is dead too (gone, or a zombie where PID 1 does not reap)
+    try:
+        state = Path(f"/proc/{child}/stat").read_text().split()[2]
+    except FileNotFoundError:
+        state = "gone"
+    assert state in ("gone", "Z")
+    assert "TIMEOUT after 1s" in (tmp_path / "x.log").read_text()
+    assert common.timeout_msg(r, 7200) == "timed out after 2.0 h"
+
+
+def test_sh_normal_exit_code(tmp_path):
+    assert common.sh(["sh", "-c", "exit 3"], cwd=tmp_path).returncode == 3
+
+
+def test_profile_timeouts(monkeypatch, tmp_path):
+    p = _write_profile(monkeypatch, tmp_path,
+                       "reasoning: {style: qwen}\ntimeouts: {lm_task: 60}\n")
+    assert p.timeout("lm_task") == 60
+    assert p.timeout("terminal") == common.DEFAULT_TIMEOUTS["terminal"]
+    p.with_reasoning("on")
+    assert p.timeout("terminal") == 2 * common.DEFAULT_TIMEOUTS["terminal"]
+    p.timeout_scale = 1.5
+    assert p.timeout("lm_task") == 90
+    with pytest.raises(ConfigError, match="unknown timeouts"):
+        _write_profile(monkeypatch, tmp_path, "timeouts: {lm: 60}\n")

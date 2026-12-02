@@ -74,7 +74,59 @@ def load_benchmarks(run_dir: Path) -> dict[str, dict]:
     return out
 
 
+BOOTSTRAP_DRAWS = 2000
+BOOTSTRAP_SEED = 20261201  # fixed: the same run always gives the same intervals
+
+
+def std_error(p: float, raw: dict) -> float | None:
+    """Standard error of a benchmark's accuracy.
+
+    Uses the engine's own estimate when it has one (lm-eval, tau2). Otherwise,
+    for pass/fail benchmarks with a known n, the Agresti-Coull estimate, which
+    stays sensible at 0% or 100% where the plain binomial SE collapses to 0.
+    """
+    se = raw.get("stderr")
+    if isinstance(se, (int, float)) and se > 0:
+        return float(se)
+    n = raw.get("n")
+    if isinstance(n, int) and n > 0:
+        pt = (p * n + 2) / (n + 4)
+        return math.sqrt(pt * (1 - pt) / (n + 4))
+    return None
+
+
+def _indexes(scores: dict[str, float], cfg: dict) -> tuple[float | None, dict[str, float | None]]:
+    """Intelligence Index and industry indexes from per-benchmark scores."""
+    def comp(bnames):
+        present = [scores[b] for b in bnames if b in scores]
+        return sum(present) / len(present) if present else None
+
+    ii_scores = [s for c in cfg["intelligence_index"]["components"]
+                 if (s := comp(c["benchmarks"])) is not None]
+    ii = geometric_mean(ii_scores) if ii_scores else None
+    idx = {}
+    for key, spec in cfg["indices"].items():
+        pairs = [(s, float(c["weight"])) for c in spec["components"]
+                 if (s := comp(c["benchmarks"])) is not None]
+        w = sum(wt for _, wt in pairs)
+        idx[key] = sum(s * wt for s, wt in pairs) / w if pairs else None
+    return ii, idx
+
+
+def _percentile(xs: list[float], q: float) -> float:
+    xs = sorted(xs)
+    k = (len(xs) - 1) * q
+    lo, hi = math.floor(k), math.ceil(k)
+    return xs[lo] + (xs[hi] - xs[lo]) * (k - lo)
+
+
+def _ci(xs: list[float]) -> list[float] | None:
+    return [round(_percentile(xs, 0.025), 2), round(_percentile(xs, 0.975), 2)] if xs else None
+
+
 def compute(run_dir: Path, weights_path: Path = WEIGHTS_PATH) -> dict:
+    import random
+
     cfg = yaml.safe_load(weights_path.read_text())
     anchor = float(cfg.get("score_anchor", cfg.get("logit_anchor", 0.99)))
     mode = str(cfg.get("score_mode", "logit"))
@@ -87,62 +139,71 @@ def compute(run_dir: Path, weights_path: Path = WEIGHTS_PATH) -> dict:
         bench[name] = {
             "raw": e,
             "p": p,
+            "se": std_error(p, e),
             "floor": floor,
             "score": round(bench_score(p, anchor, mode, floor), 2),
         }
 
-    def component_score(bnames: list[str]) -> tuple[float | None, list[str]]:
-        present = [b for b in bnames if b in bench]
-        if not present:
-            return None, bnames
-        missing = [b for b in bnames if b not in bench]
-        return sum(bench[b]["score"] for b in present) / len(present), missing
+    # Parametric bootstrap: redraw each accuracy from N(p, se), push it
+    # through the scoring curve and the index formulas, take percentiles.
+    rng = random.Random(BOOTSTRAP_SEED)
+    draws_b: dict[str, list[float]] = {n: [] for n in bench}
+    draws_ii: list[float] = []
+    draws_idx: dict[str, list[float]] = {k: [] for k in cfg["indices"]}
+    for _ in range(BOOTSTRAP_DRAWS if bench else 0):
+        sc = {}
+        for n, d in bench.items():
+            p = d["p"] if not d["se"] else min(1.0, max(0.0, rng.gauss(d["p"], d["se"])))
+            sc[n] = bench_score(p, anchor, mode, d["floor"])
+            draws_b[n].append(sc[n])
+        ii_d, idx_d = _indexes(sc, cfg)
+        if ii_d is not None:
+            draws_ii.append(ii_d)
+        for k, v in idx_d.items():
+            if v is not None:
+                draws_idx[k].append(v)
 
+    ii_val, idx_val = _indexes({n: d["score"] for n, d in bench.items()}, cfg)
     result: dict = {
         "generated_utc": datetime.now(timezone.utc).isoformat(timespec="seconds"),
         "score_mode": f"{mode}, anchor={anchor}, floor={cfg.get('score_floor', 0.5)} "
                       f"(chance-level floors for multiple-choice)",
+        "ci": f"95%, parametric bootstrap ({BOOTSTRAP_DRAWS} draws, seed {BOOTSTRAP_SEED})",
         "benchmarks": {
-            n: {"accuracy": d["p"], "score": d["score"], "n": d["raw"].get("n"),
-                "floor": d["floor"], "engine": d["raw"].get("engine")}
+            n: {"accuracy": d["p"], "stderr": d["se"],
+                "accuracy_ci": ([round(max(0.0, d["p"] - 1.96 * d["se"]), 4),
+                                 round(min(1.0, d["p"] + 1.96 * d["se"]), 4)]
+                                if d["se"] else None),
+                "score": d["score"], "score_ci": _ci(draws_b[n]) if d["se"] else None,
+                "n": d["raw"].get("n"), "floor": d["floor"], "engine": d["raw"].get("engine"),
+                "health": d["raw"].get("health")}
             for n, d in sorted(bench.items())
         },
-        "intelligence_index": None,
+        "intelligence_index": round(ii_val, 2) if ii_val is not None else None,
+        "intelligence_index_ci": _ci(draws_ii) if ii_val is not None else None,
         "indices": {},
         "missing": {},
     }
 
     ii = cfg["intelligence_index"]
-    ii_scores, ii_missing = [], []
-    for c in ii["components"]:
-        s, missing = component_score(c["benchmarks"])
-        if s is not None:
-            ii_scores.append(s)
-        ii_missing.extend(f"{c['name']}:{m}" for m in missing)
-    result["intelligence_index"] = (
-        round(geometric_mean(ii_scores), 2) if ii_scores else None
-    )
+    n_run = sum(1 for c in ii["components"] if any(b in bench for b in c["benchmarks"]))
     result["intelligence_index_label"] = ii["label"]
-    result["intelligence_index_components"] = f"{len(ii_scores)}/{len(ii['components'])}"
+    result["intelligence_index_components"] = f"{n_run}/{len(ii['components'])}"
+    ii_missing = [f"{c['name']}:{b}" for c in ii["components"]
+                  for b in c["benchmarks"] if b not in bench]
     if ii_missing:
         result["missing"]["intelligence_index"] = sorted(set(ii_missing))
 
     for key, spec in cfg["indices"].items():
-        scores, weights_used, missing = [], [], []
-        for c in spec["components"]:
-            s, m = component_score(c["benchmarks"])
-            if s is not None:
-                scores.append(s)
-                weights_used.append(float(c["weight"]))
-            missing.extend(f"{c['name']}:{b}" for b in m)
-        total_w = sum(weights_used)
+        n_comp = sum(1 for c in spec["components"] if any(b in bench for b in c["benchmarks"]))
+        missing = [f"{c['name']}:{b}" for c in spec["components"]
+                   for b in c["benchmarks"] if b not in bench]
+        v = idx_val[key]
         result["indices"][key] = {
             "label": spec["label"],
-            "score": (
-                round(sum(s * w for s, w in zip(scores, weights_used, strict=True)) / total_w, 2)
-                if scores else None
-            ),
-            "n_components": len(scores),
+            "score": round(v, 2) if v is not None else None,
+            "score_ci": _ci(draws_idx[key]) if v is not None else None,
+            "n_components": n_comp,
             "n_components_total": len(spec["components"]),
             "weights_source": "AA Capability Indexes (artificialanalysis.ai)",
         }
@@ -153,6 +214,13 @@ def compute(run_dir: Path, weights_path: Path = WEIGHTS_PATH) -> dict:
 
 # ---------------------------------------------------------------------------
 
+def _fmt_ci(ci, bare: bool = False) -> str:
+    if not ci:
+        return "-" if bare else ""
+    s = f"{ci[0]:.1f} to {ci[1]:.1f}"
+    return s if bare else f"(95% CI {s})"
+
+
 def _fmt(x, nd=2):
     return f"{x:.{nd}f}" if isinstance(x, (int, float)) else "-"
 
@@ -160,7 +228,7 @@ def _fmt(x, nd=2):
 def write_report(run_dir: Path, profile_label: str, tier: str, data: dict,
                   config: dict | None = None) -> Path:
     md: list[str] = []
-    md.append(f"# Evaluation report — {profile_label}")
+    md.append(f"# Evaluation report: {profile_label}")
     md.append("")
     md.append(f"- **Tier:** {tier}")
     md.append(f"- **Generated:** {data['generated_utc']} (UTC)")
@@ -173,7 +241,7 @@ def write_report(run_dir: Path, profile_label: str, tier: str, data: dict,
     md.append("")
 
     ii = data["intelligence_index"]
-    md.append(f"## Intelligence Index: **{_fmt(ii)}**")
+    md.append(f"## Intelligence Index: **{_fmt(ii)}** {_fmt_ci(data.get('intelligence_index_ci'))}")
     if data.get("intelligence_index_components"):
         md.append("")
         md.append(f"Components run: {data['intelligence_index_components']}")
@@ -183,24 +251,55 @@ def write_report(run_dir: Path, profile_label: str, tier: str, data: dict,
 
     md.append("## Industry capability indexes")
     md.append("")
-    md.append("| Index | Score | Components run |")
-    md.append("|---|---|---|")
+    md.append("| Index | Score | 95% CI | Components run |")
+    md.append("|---|---|---|---|")
     for v in data["indices"].values():
-        md.append(f"| {v['label']} | **{_fmt(v['score'])}** | {v['n_components']}/{v.get('n_components_total', '?')} |")
+        md.append(f"| {v['label']} | **{_fmt(v['score'])}** | {_fmt_ci(v.get('score_ci'), bare=True)} "
+                  f"| {v['n_components']}/{v.get('n_components_total', '?')} |")
     md.append("")
 
     md.append("## Benchmark detail")
     md.append("")
-    md.append("| Benchmark | Engine | n | Accuracy | Floor | Score |")
-    md.append("|---|---|---|---|---|---|")
+    md.append("| Benchmark | Engine | n | Accuracy | Floor | Score | Score 95% CI |")
+    md.append("|---|---|---|---|---|---|---|")
     for name, d in data["benchmarks"].items():
         fl = d.get("floor")
+        se = d.get("stderr")
+        acc = f"{d['accuracy']*100:.1f}%" + (f" ± {1.96*se*100:.1f}" if se else "")
         md.append(
             f"| {name} | {d.get('engine') or '-'} | {d.get('n') or '-'} "
-            f"| {d['accuracy']*100:.1f}% | {f'{fl*100:.0f}%' if fl is not None else '-'} "
-            f"| {d['score']:.1f} |"
+            f"| {acc} | {f'{fl*100:.0f}%' if fl is not None else '-'} "
+            f"| {d['score']:.1f} | {_fmt_ci(d.get('score_ci'), bare=True)} |"
         )
     md.append("")
+    md.append("Accuracy ± is the 95% margin (1.96 standard errors). Wide intervals "
+              "mean the benchmark is too small to separate close results.")
+    md.append("")
+
+    health_rows = []
+    for name, d in data["benchmarks"].items():
+        h = d.get("health")
+        if not h or not h.get("n"):
+            continue
+        bad = h["null"] + h["empty"] + h["unparsed"]
+        if bad:
+            health_rows.append((name, h))
+    if health_rows:
+        md.append("## Response health")
+        md.append("")
+        md.append("Questions where the model's reply was unusable. High rates usually "
+                  "mean a setup problem (token budget, reasoning output in the wrong "
+                  "field, answer format) rather than a knowledge gap. Per-question "
+                  "logs: `lm/<task>/**/samples_*.jsonl`.")
+        md.append("")
+        md.append("| Benchmark | n | No content | Empty | Answer not extracted |")
+        md.append("|---|---|---|---|---|")
+        for name, h in health_rows:
+            pct = lambda k, h=h: f"{h[k]} ({100*h[k]/h['n']:.0f}%)"  # noqa: E731
+            flag = " ⚠" if (h["null"] + h["empty"] + h["unparsed"]) / h["n"] > 0.05 else ""
+            md.append(f"| {name}{flag} | {h['n']} | {pct('null')} | {pct('empty')} "
+                      f"| {pct('unparsed')} |")
+        md.append("")
 
     if data.get("missing"):
         md.append("## Incomplete")

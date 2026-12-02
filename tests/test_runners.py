@@ -226,8 +226,18 @@ def test_swe_helpers(tmp_path):
         "c__d-2": {"instance_id": "c__d-2", "model_patch": None}}))
     rows = sw._load_preds(tmp_path, ["a__b-1", "c__d-2", "e__f-3"], "openai/m")
     assert [r["model_patch"] for r in rows] == ["diff", "", ""]
-    assert sw._parse_resolved("x\nInstances resolved: 7/10\n") == 7
-    assert sw._parse_resolved("nothing") is None
+    cmd = sw._eval_cmd(tmp_path / "p.jsonl", ["a__b-1"], 2, tmp_path / "rep")
+    # swebench 5.x has no "lite" alias: the dataset must be the full HF id
+    assert cmd[2] == "princeton-nlp/SWE-bench_Lite" and "lite" not in cmd
+    assert cmd[cmd.index("--run-id") + 1] == sw.RUN_ID
+    (tmp_path / "rep").mkdir()
+    (tmp_path / "rep" / f"openai__m.{sw.RUN_ID}.json").write_text(json.dumps({
+        "resolved_ids": ["a__b-1"], "infra_failure_ids": ["c__d-2"],
+        "failure_reasons": {"c__d-2": "docker pull failed"}}))
+    rep = sw._parse_report(tmp_path / "rep", "openai/m")
+    assert rep["resolved_ids"] == ["a__b-1"] and rep["infra_failure_ids"] == ["c__d-2"]
+    with pytest.raises(FileNotFoundError):
+        sw._parse_report(tmp_path, "openai/m")
     import yaml
     cfg = yaml.safe_load(sw._mswea_config(_prof(level="on"), tmp_path).read_text())
     assert cfg["agent"] == {"step_limit": sw.STEP_LIMIT}
@@ -281,3 +291,74 @@ def test_terminalbench_command_uses_wrapper(tmp_path, monkeypatch):
     assert json.loads(seen["env"]["OPENII_EXTRA_BODY"]) == {
         "chat_template_kwargs": {"enable_thinking": True}}
     assert str(tb.ROOT) in seen["env"]["PYTHONPATH"]
+
+
+def test_parse_task_keeps_matching_stderr(tmp_path):
+    out = _lm_results(tmp_path, {"mmlu_pro_law": {
+        "exact_match,custom-extract": 0.4, "exact_match_stderr,custom-extract": 0.05,
+        "sample_len": 100}})
+    r = lm._parse_task(out, "mmlu_pro_law", "exact_match,custom-extract")
+    assert (r["value"], r["stderr"], r["n"]) == (0.4, 0.05, 100)
+
+
+def test_parse_task_stderr_na_and_percent_scale(tmp_path):
+    out = _lm_results(tmp_path, {"longbench_hotpotqa": {
+        "score,none": 45.0, "score_stderr,none": 3.0}})
+    r = lm._parse_task(out, "longbench_hotpotqa", "score")
+    assert r["value"] == 0.45 and r["stderr"] == pytest.approx(0.03)
+    out2 = _lm_results(tmp_path / "x", {"t": {"acc,none": 0.5, "acc_stderr,none": "N/A"}})
+    assert lm._parse_task(out2, "t", "acc")["stderr"] is None
+
+
+def test_sample_health(tmp_path):
+    d = tmp_path / "m"
+    d.mkdir()
+    rows = [
+        {"resps": [["The answer is (B)"]], "filtered_resps": ["B"]},
+        {"resps": [[lm.NULL_MARKER]], "filtered_resps": ["[invalid]"]},
+        {"resps": [["   "]], "filtered_resps": [""]},
+        {"resps": [["I think it is B"]], "filtered_resps": ["[invalid]"]},
+        {"resps": [["def f(): pass"]], "filtered_resps": [["def f(): pass"]]},
+    ]
+    (d / "samples_t_2026.jsonl").write_text("".join(json.dumps(r) + "\n" for r in rows))
+    assert lm.sample_health(tmp_path) == {"n": 5, "null": 1, "empty": 1, "unparsed": 3}
+    assert lm.sample_health(tmp_path / "none") is None
+
+
+def test_lm_command_logs_samples_and_marks_null(tmp_path, monkeypatch):
+    from openii.tiers import LMSpec, Tier
+    monkeypatch.setattr(lm, "ensure_bin", lambda p: None)
+    seen = {}
+
+    def fake_sh(cmd, cwd, env=None, log=None, timeout=None):
+        seen.update(cmd=cmd, env=env)
+        return _RC(1)
+
+    monkeypatch.setattr(lm, "sh", fake_sh)
+    with pytest.raises(RuntimeError):
+        lm.run(_prof(), Tier("t", lm=[LMSpec("a", 1)]), tmp_path)
+    assert "--log_samples" in seen["cmd"]
+    assert seen["env"]["LMEVAL_MODEL_NONE_ANSWER_PLACEHOLDER"] == lm.NULL_MARKER
+
+
+def test_tau3_stderr():
+    assert tau3._stderr([1.0]) is None
+    assert tau3._stderr([0.0, 1.0, 0.0, 1.0]) == pytest.approx(0.2887, abs=1e-4)
+
+
+def test_lm_sandbox_wrapper(tmp_path, monkeypatch):
+    env = {"OPENII_SANDBOX_UID": "65534", "OPENII_SANDBOX_GID": "65534",
+           "OPENII_SANDBOX_HOME": "/cache/sandbox", "DOCKER_HOST": "tcp://dind:2376",
+           "DOCKER_CERT_PATH": "/root/.docker-tls", "OPENAI_API_KEY": "k"}
+    chowned = []
+    monkeypatch.setattr(lm.os, "geteuid", lambda: 0)
+    monkeypatch.setattr(lm.os, "chown", lambda p, u, g: chowned.append((str(p), u, g)))
+    cmd, e = lm._sandboxed(["lm-eval", "run"], env, tmp_path / "lm" / "t")
+    assert cmd[:6] == ["setpriv", "--reuid=65534", "--regid=65534", "--clear-groups",
+                       "--no-new-privs", "--"] and cmd[6:] == ["lm-eval", "run"]
+    assert not any(k.startswith("DOCKER_") for k in e)
+    assert e["HOME"] == "/cache/sandbox" and e["HF_HOME"] == "/cache/sandbox/huggingface"
+    assert e["OPENAI_API_KEY"] == "k"  # still needed to call the model
+    assert (str(tmp_path / "lm" / "t"), 65534, 65534) in chowned
+    # outside the container (no sandbox vars): unchanged
+    assert lm._sandboxed(["x"], {"A": "1"}, tmp_path) == (["x"], {"A": "1"})

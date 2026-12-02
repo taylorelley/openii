@@ -26,7 +26,7 @@ score_anchor: 0.99         # accuracy that maps to score 100
 score_floor: 0.01          # accuracy that maps to score 0 (unless `chance` matches)
 chance:                    # per-benchmark floor (fnmatch patterns, first match wins)
   gpqa_diamond_cot_n_shot: 0.25   # 4 options
-  "mmlu_*_generative": 0.25       # 4 options
+  "mmlu_pro_*": 0.1               # 10 options
   abstention: 0.5                 # balanced accuracy; always-abstain scores 0.5
 
 intelligence_index:
@@ -44,7 +44,7 @@ intelligence_index:
       benchmarks: [bbh_fewshot]
     - name: coding
       aa_component: "FrontierCode-AA (coding)"
-      benchmarks: [humaneval]
+      benchmarks: [humaneval_plus]
     - name: instruction_following
       aa_component: "IFEval"
       benchmarks: [leaderboard_instruction_following]
@@ -57,7 +57,7 @@ indices:
     label: Finance & Accounting
     components:
       - {name: agentic_knowledge_work, aa_component: "AA-Briefcase v1.1", weight: 30, benchmarks: [tau3]}
-      - {name: business_knowledge, aa_component: "AA-Omniscience (business knowledge)", weight: 25, benchmarks: [mmlu_business_ethics_generative, mmlu_management_generative, mmlu_marketing_generative, mmlu_professional_accounting_generative]}
+      - {name: business_knowledge, aa_component: "AA-Omniscience (business knowledge)", weight: 25, benchmarks: [mmlu_pro_business]}
       - {name: reasoning, aa_component: "HLE-Diamond", weight: 15, benchmarks: [gpqa_diamond_cot_n_shot]}
       - {name: non_hallucination, aa_component: "AA-Omniscience (non-hallucination)", weight: 15, benchmarks: [abstention]}
       - {name: agentic_tool_use, aa_component: "AutomationBench-AA", weight: 10, benchmarks: [terminal_bench]}
@@ -67,13 +67,13 @@ indices:
     components:
       - {name: agentic_tool_use, aa_component: "AutomationBench-AA", weight: 35, benchmarks: [terminal_bench]}
       - {name: agentic_knowledge_work, aa_component: "AA-Briefcase v1.1", weight: 30, benchmarks: [tau3]}
-      - {name: business_knowledge, aa_component: "AA-Omniscience (business knowledge)", weight: 25, benchmarks: [mmlu_business_ethics_generative, mmlu_management_generative, mmlu_marketing_generative, mmlu_professional_accounting_generative]}
+      - {name: business_knowledge, aa_component: "AA-Omniscience (business knowledge)", weight: 25, benchmarks: [mmlu_pro_business]}
       - {name: long_context, aa_component: "GDP.pdf (long context)", weight: 5, benchmarks: [longbench_hotpotqa, longbench_2wikimqa]}
       - {name: non_hallucination, aa_component: "AA-Omniscience (non-hallucination)", weight: 5, benchmarks: [abstention]}
   legal:
     label: Legal
     components:
-      - {name: legal_knowledge, aa_component: "AA-Omniscience (legal knowledge)", weight: 30, benchmarks: [mmlu_professional_law_generative, mmlu_international_law_generative]}
+      - {name: legal_knowledge, aa_component: "AA-Omniscience (legal knowledge)", weight: 30, benchmarks: [mmlu_pro_law]}
       - {name: agentic_knowledge_work, aa_component: "AA-Briefcase v1.1", weight: 25, benchmarks: [tau3]}
       - {name: reasoning, aa_component: "HLE-Diamond", weight: 15, benchmarks: [gpqa_diamond_cot_n_shot]}
       - {name: non_hallucination, aa_component: "AA-Omniscience (non-hallucination)", weight: 15, benchmarks: [abstention]}
@@ -82,7 +82,7 @@ indices:
   healthcare_medical:
     label: Healthcare & Medical
     components:
-      - {name: medical_knowledge, aa_component: "AA-Omniscience (medical knowledge)", weight: 25, benchmarks: [mmlu_clinical_knowledge_generative, mmlu_nutrition_generative, mmlu_professional_medicine_generative]}
+      - {name: medical_knowledge, aa_component: "AA-Omniscience (medical knowledge)", weight: 25, benchmarks: [mmlu_pro_health]}
       - {name: agentic_knowledge_work, aa_component: "AA-Briefcase v1.1", weight: 25, benchmarks: [tau3]}
       - {name: long_context, aa_component: "MLCR-AA (medical long-context reasoning)", weight: 15, benchmarks: [longbench_hotpotqa, longbench_2wikimqa]}
       - {name: agentic_tool_use, aa_component: "AutomationBench-AA", weight: 15, benchmarks: [terminal_bench]}
@@ -91,7 +91,7 @@ indices:
   engineering:
     label: Engineering
     components:
-      - {name: engineering_knowledge, aa_component: "AA-Omniscience (engineering knowledge)", weight: 30, benchmarks: [mmlu_electrical_engineering_generative, mmlu_college_computer_science_generative, mmlu_high_school_computer_science_generative]}
+      - {name: engineering_knowledge, aa_component: "AA-Omniscience (engineering knowledge)", weight: 30, benchmarks: [mmlu_pro_engineering, mmlu_pro_computer_science]}
       - {name: science_research, aa_component: "Science CritPt v2 (Hard Subset)", weight: 20, benchmarks: [bbh_fewshot]}
       - {name: reasoning, aa_component: "HLE-Diamond", weight: 20, benchmarks: [gpqa_diamond_cot_n_shot]}
       - {name: agentic_coding, aa_component: "Terminal-Bench 4.1 / FrontierCode-AA", weight: 15, benchmarks: [swebench]}
@@ -99,7 +99,7 @@ indices:
   economics:
     label: Economics
     components:
-      - {name: economics_knowledge, aa_component: "AA-Omniscience (economics knowledge)", weight: 30, benchmarks: [mmlu_high_school_macroeconomics_generative, mmlu_high_school_microeconomics_generative]}
+      - {name: economics_knowledge, aa_component: "AA-Omniscience (economics knowledge)", weight: 30, benchmarks: [mmlu_pro_economics]}
       - {name: agentic_knowledge_work, aa_component: "AA-Briefcase v1.1", weight: 30, benchmarks: [tau3]}
       - {name: reasoning, aa_component: "HLE-Diamond", weight: 25, benchmarks: [gpqa_diamond_cot_n_shot]}
       - {name: long_context, aa_component: "GDP.pdf (long context)", weight: 15, benchmarks: [longbench_hotpotqa, longbench_2wikimqa]}

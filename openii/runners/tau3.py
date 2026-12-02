@@ -6,7 +6,7 @@ import json
 import sys
 from pathlib import Path
 
-from ..common import ROOT, Profile, ensure_bin, read_json, sh, write_json
+from ..common import ROOT, Profile, ensure_bin, read_json, sh, timeout_msg, write_json
 
 TAU2 = ROOT / "vendor" / "tau2-bench"
 CLI = TAU2 / ".venv" / "bin" / "tau2"
@@ -75,6 +75,15 @@ def _pass1(results: dict) -> tuple[float, int, list]:
     return sum(rewards) / len(rewards), len(rewards), per_task
 
 
+def _stderr(xs: list[float]) -> float | None:
+    """Standard error of the mean task reward (rewards can be fractional)."""
+    if len(xs) < 2:
+        return None
+    m = sum(xs) / len(xs)
+    var = sum((x - m) ** 2 for x in xs) / (len(xs) - 1)
+    return (var / len(xs)) ** 0.5
+
+
 def run(profile: Profile, tier, out: Path) -> None:
     ensure_bin(CLI)
     if not tier.tau3:
@@ -94,11 +103,12 @@ def run(profile: Profile, tier, out: Path) -> None:
             continue
         save_to = out / NAME / domain
         print(f"[tau3] domain={domain} tasks={n}")
+        limit = profile.timeout("tau3_domain")
         r = sh(_cmd(profile, domain, n, save_to), cwd=TAU2, env=env,
-               log=out / NAME / f"{domain}.log")
+               log=out / NAME / f"{domain}.log", timeout=limit)
         try:
             if r.returncode != 0:
-                raise RuntimeError(f"rc={r.returncode}; see {domain}.log")
+                raise RuntimeError(f"{timeout_msg(r, limit)}; see {domain}.log")
             p1, n_sims, per_task = _pass1(read_json(save_to / "results.json"))
         except (RuntimeError, FileNotFoundError) as e:
             failures.append(f"{domain}: {e}")
@@ -115,6 +125,7 @@ def run(profile: Profile, tier, out: Path) -> None:
                 NAME: {
                     "value": sum(all_rewards) / len(all_rewards),
                     "n": len(all_rewards),
+                    "stderr": _stderr(all_rewards),
                     "detail": {
                         "metric": "Pass^1 (mean task reward across domains)",
                         "by_domain": by_domain,

@@ -31,6 +31,9 @@ services:
       DOCKER_TLS_CERTDIR: /certs
     volumes:
       - dind-certs:/certs
+      # client certs in their own volume: the OpenII container gets only these,
+      # never the CA key (/certs/ca) that could mint new client certificates
+      - dind-client-certs:/certs/client
       - dind-data:/var/lib/docker
       - ./docker:/openii-docker:ro
       - ./docker/certs:/openii-certs:ro
@@ -56,6 +59,8 @@ services:
         HTTPS_PROXY: ${HTTPS_PROXY:-}
         NO_PROXY: ${NO_PROXY:-}
     image: openii:local
+    # tini as PID 1: reaps orphaned engine processes and forwards signals
+    init: true
     # API keys: either `-e NAME` on `docker compose run` (bin/openii-docker
     # does this for the profile's api_key_env / hf_token_env), or a
     # git-ignored .env file next to this one.
@@ -69,15 +74,20 @@ services:
       <<: *proxy
       DOCKER_HOST: tcp://dind:2376
       DOCKER_TLS_VERIFY: "1"
-      DOCKER_CERT_PATH: /certs/client
+      # under /root (mode 0700): unreadable by the unprivileged user that runs
+      # model-generated code (HumanEval), whatever the key file's own mode
+      DOCKER_CERT_PATH: /root/.docker-tls
     volumes:
-      - dind-certs:/certs:ro
+      - dind-client-certs:/root/.docker-tls:ro
       - ./results:/opt/openii/results
       - ./profiles:/opt/openii/profiles:ro
       - ./docker/certs:/opt/openii/docker/certs:ro
       - cache:/root/.cache       # HF datasets, Terminal-Bench dataset cache
+      - sandbox-cache:/cache/sandbox   # home + HF cache of the lm-eval sandbox user
 
 volumes:
   dind-certs:
+  dind-client-certs:
+  sandbox-cache:
   dind-data:
   cache:

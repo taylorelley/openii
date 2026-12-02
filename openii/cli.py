@@ -61,6 +61,7 @@ def cmd_run(args) -> int:
         print("error: give --profile NAME or --base-url/--model/--api-key-env", file=sys.stderr)
         return 2
     prof.with_reasoning(args.reasoning)
+    prof.timeout_scale = args.timeout_scale
 
     engines = list(ENGINES)
     if args.only:
@@ -171,6 +172,8 @@ def main(argv=None) -> int:
                    help="ad-hoc: how the endpoint switches reasoning "
                         "(default: qwen if the model id contains 'qwen', else none)")
     r.add_argument("--ca-bundle", help="ad-hoc: extra CA certificate (PEM) to trust")
+    r.add_argument("--timeout-scale", type=float, default=1.0,
+                   help="multiply every engine time limit (e.g. 3 for a slow endpoint)")
     r.set_defaults(fn=cmd_run)
 
     p = sub.add_parser("report", help="re-score a finished run (no API calls)")

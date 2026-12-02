@@ -15,17 +15,6 @@ class LMSpec:
     system: str | None = None  # optional --system_instruction (format steering)
 
 
-# Qwen-class models, with thinking disabled, tend to write an explanatory
-# sentence instead of the bare answer letter that the generative MMLU task
-# scores (exact_match on the first line). A MCQ-specific system instruction
-# makes them answer with the letter, which matches the benchmark's scoring.
-# Applied only to multiple-choice tasks so it can't affect open-ended ones.
-MCQ_SYSTEM = (
-    "You are a precise multiple-choice examiner. When given a multiple-choice "
-    "question with options, respond with ONLY the single letter (A, B, C, or D) "
-    "of the correct option. No explanations, no extra text."
-)
-
 # The AIME tasks score by extracting the final answer from `$...$` or
 # `\boxed{...}` in the response. Without a boxed final answer the extraction
 # grabs garbage and correct solutions score 0. This instruction makes the
@@ -51,7 +40,6 @@ class Tier:
         return "standard" if self.swebench == 100 else f"n{self.swebench}"
 
 
-MMLU_GEN = "exact_match"  # metric used by the bundled mmlu_generative tasks
 # gpqa_*_cot_n_shot reports exact_match under two filters (strict-match needs
 # the literal "The answer is" phrase; flexible-extract takes the last "(X)").
 # Name the filter explicitly: the bare default ("acc") is ambiguous and fails.
@@ -61,24 +49,18 @@ GPQA_METRIC = "exact_match,flexible-extract"
 # NOTE: `limit` is applied PER SUBTASK for group tasks (e.g. minerva_math's
 # 7 subject groups), so group limit=N means up to N samples per subtask.
 
-# Generative-MMLU subjects used for the domain-knowledge component
-# (task name = f"mmlu_{subject}_generative"; limit = max samples per subject).
-MMLU_GEN_SUBJECTS = [
-    ("business_ethics", 150),
-    ("management", 150),
-    ("marketing", 150),
-    ("professional_accounting", 150),
-    ("professional_law", 150),
-    ("international_law", 23),
-    ("clinical_knowledge", 150),
-    ("nutrition", 150),
-    ("professional_medicine", 150),
-    ("electrical_engineering", 150),
-    ("college_computer_science", 150),
-    ("high_school_computer_science", 150),
-    ("high_school_macroeconomics", 150),
-    ("high_school_microeconomics", 150),
-]
+# Domain knowledge: MMLU-Pro subjects (10 options, 5-shot chain of thought,
+# answer extracted from "the answer is (X)"). Harder and less saturated than
+# MMLU; replaces the generative-MMLU subjects used before.
+MMLU_PRO_METRIC = "exact_match,custom-extract"
+MMLU_PRO_SUBJECTS = ["business", "law", "health", "engineering",
+                     "computer_science", "economics"]
+
+
+def mmlu_pro(limit: int | None, subjects=MMLU_PRO_SUBJECTS) -> list[LMSpec]:
+    return [LMSpec(f"mmlu_pro_{s}", limit, metric=MMLU_PRO_METRIC, cap_gen=True)
+            for s in subjects]
+
 
 LM_STANDARD = [
     LMSpec("aime24", 25, metric="exact_match", cap_gen=True, system=MATH_SYSTEM),
@@ -86,14 +68,12 @@ LM_STANDARD = [
     LMSpec("minerva_math", 500, cap_gen=True, metric="math_verify"),
     LMSpec("gpqa_diamond_cot_n_shot", 198, metric=GPQA_METRIC, cap_gen=True),
     LMSpec("bbh_fewshot", 300, metric="exact_match", cap_gen=True),
-    LMSpec("humaneval", 164, metric="pass@1"),
+    LMSpec("humaneval_plus", 164, metric="pass@1"),
     LMSpec("leaderboard_instruction_following", 400, cap_gen=True,
            metric="prompt_level_strict_acc"),
     LMSpec("longbench_hotpotqa", 50, metric="score"),
     LMSpec("longbench_2wikimqa", 50, metric="score"),
-    # domain knowledge: generative MMLU subjects (bundled mmlu/generative tasks)
-    *[LMSpec(f"mmlu_{s}_generative", n, metric=MMLU_GEN, system=MCQ_SYSTEM)
-      for s, n in MMLU_GEN_SUBJECTS],
+    *mmlu_pro(150),
     LMSpec("abstention", 48, metric="acc"),
 ]
 
@@ -120,12 +100,11 @@ TIERS: dict[str, Tier] = {
             LMSpec("minerva_math", 20, cap_gen=True, metric="math_verify"),
             LMSpec("gpqa_diamond_cot_n_shot", 10, metric=GPQA_METRIC, cap_gen=True),
             LMSpec("bbh_fewshot", 20, metric="exact_match", cap_gen=True),
-            LMSpec("humaneval", 20, metric="pass@1"),
+            LMSpec("humaneval_plus", 20, metric="pass@1"),
             LMSpec("leaderboard_instruction_following", 20, cap_gen=True,
                    metric="prompt_level_strict_acc"),
             LMSpec("longbench_hotpotqa", 10, metric="score"),
-            LMSpec("mmlu_management_generative", 20, metric=MMLU_GEN, system=MCQ_SYSTEM),
-            LMSpec("mmlu_professional_law_generative", 20, metric=MMLU_GEN, system=MCQ_SYSTEM),
+            *mmlu_pro(10, ["business", "law"]),
             LMSpec("abstention", 48, metric="acc"),
         ],
         swebench=1,
@@ -149,13 +128,12 @@ TIERS: dict[str, Tier] = {
             LMSpec("minerva_math", 5000, cap_gen=True, metric="math_verify"),
             LMSpec("gpqa_diamond_cot_n_shot", 198, metric=GPQA_METRIC, cap_gen=True),
             LMSpec("bbh_fewshot", 300, metric="exact_match", cap_gen=True),
-            LMSpec("humaneval", 164, metric="pass@1"),
+            LMSpec("humaneval_plus", 164, metric="pass@1"),
             LMSpec("leaderboard_instruction_following", 400, cap_gen=True,
                    metric="prompt_level_strict_acc"),
             LMSpec("longbench_hotpotqa", 250, metric="score"),
             LMSpec("longbench_2wikimqa", 250, metric="score"),
-            *[LMSpec(f"mmlu_{s}_generative", 1000, metric=MMLU_GEN, system=MCQ_SYSTEM)
-              for s, _ in MMLU_GEN_SUBJECTS],
+            *mmlu_pro(None),
             LMSpec("abstention", 48, metric="acc"),
         ],
         swebench=300,

@@ -18,7 +18,7 @@ import json
 import os
 from pathlib import Path
 
-from ..common import ROOT, Profile, ensure_bin, sh, write_json
+from ..common import ROOT, Profile, ensure_bin, sh, timeout_msg, write_json
 from ..tiers import TB_DATASET
 
 TB = Path(__file__).resolve().parents[2] / "vendor" / "terminal-bench"
@@ -170,10 +170,12 @@ def run(profile: Profile, tier, out: Path) -> None:
         "--no-upload-results",
     ]
     print(f"[terminal] {len(tier.terminal_bench)} tasks ({TB_DATASET})")
-    r = sh(cmd, cwd=TB, env=env, log=log)
+    limit = profile.timeout("terminal")
+    r = sh(cmd, cwd=TB, env=env, log=log, timeout=limit)
     if r.returncode != 0:
-        # TB returns nonzero if any task failed; keep the partial results.
-        print(f"[terminal] run exited rc={r.returncode} — collecting partial results")
+        # TB returns nonzero if any task failed; keep the partial results
+        # (tasks without a result count as failures).
+        print(f"[terminal] run {timeout_msg(r, limit)}; collecting partial results")
     value, n, results = _parse(out_dir, tier.terminal_bench)
     n_pass = sum(1 for x in results if x["passed"])
     print(f"[terminal] {n_pass}/{n} tasks passed")
