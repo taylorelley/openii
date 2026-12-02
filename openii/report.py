@@ -1,4 +1,4 @@
-"""Scoring: logit-normalized benchmark scores -> Intelligence Index +
+"""Scoring: floor/anchor-normalised benchmark scores -> Intelligence Index +
 industry capability indexes -> report.md + index.json."""
 
 from __future__ import annotations
@@ -9,7 +9,7 @@ from pathlib import Path
 
 import yaml
 
-from .common import ROOT, read_json, write_json
+from .common import ROOT, read_json
 
 WEIGHTS_PATH = ROOT / "weights.yaml"
 
@@ -18,22 +18,40 @@ def logit(p: float) -> float:
     return math.log(p / (1.0 - p))
 
 
-def bench_score(p: float, anchor: float = 0.99, mode: str = "logit") -> float:
-    """Per-benchmark score on 0-100.
+def bench_score(p: float, anchor: float = 0.99, mode: str = "logit",
+                floor: float = 0.5) -> float:
+    """Per-benchmark score on 0-100: accuracy `floor` -> 0, `anchor` -> 100.
 
-    logit:  clip(logit(p)/logit(anchor), 0, 100). 99% -> 100. NOTE: any
-            accuracy <= 50% maps to 0 (logit(p) <= 0).
-    linear: clip(100 * p / anchor, 0, 100).
+    logit:  100 * (logit(p) - logit(floor)) / (logit(anchor) - logit(floor)),
+            clipped. With floor=0.5 this is AA's clip(logit(p)/logit(anchor)),
+            which scores every accuracy at or below 50% as 0.
+    linear: 100 * (p - floor) / (anchor - floor), clipped.
+
+    Use the chance level as `floor` for multiple-choice benchmarks so random
+    guessing scores 0 rather than a free 25 points.
     """
+    if not 0.0 <= floor < anchor < 1.0:
+        raise ValueError(f"need 0 <= floor < anchor < 1 (floor={floor}, anchor={anchor})")
     if mode == "linear":
-        return max(0.0, min(100.0, 100.0 * p / anchor))
+        return max(0.0, min(100.0, 100.0 * (p - floor) / (anchor - floor)))
     if mode != "logit":
         raise ValueError(f"unknown score_mode {mode!r} (logit | linear)")
-    if p <= 0.0:
+    if p <= floor:
         return 0.0
-    if p >= 1.0:
+    if p >= anchor:
         return 100.0
-    return max(0.0, min(100.0, 100.0 * logit(p) / logit(anchor)))
+    lo = logit(floor) if floor > 0.0 else logit(1e-6)
+    return max(0.0, min(100.0, 100.0 * (logit(p) - lo) / (logit(anchor) - lo)))
+
+
+def floor_for(name: str, cfg: dict) -> float:
+    """Score floor for benchmark `name`: first matching `chance` pattern
+    (fnmatch), else the global `score_floor`."""
+    from fnmatch import fnmatch
+    for pat, c in (cfg.get("chance") or {}).items():
+        if fnmatch(name, pat):
+            return float(c)
+    return float(cfg.get("score_floor", 0.5))
 
 
 def geometric_mean(xs: list[float]) -> float:
@@ -58,17 +76,19 @@ def load_benchmarks(run_dir: Path) -> dict[str, dict]:
 
 def compute(run_dir: Path, weights_path: Path = WEIGHTS_PATH) -> dict:
     cfg = yaml.safe_load(weights_path.read_text())
-    anchor = float(cfg.get("logit_anchor", 0.99))
+    anchor = float(cfg.get("score_anchor", cfg.get("logit_anchor", 0.99)))
     mode = str(cfg.get("score_mode", "logit"))
     raw = load_benchmarks(run_dir)
 
     bench: dict[str, dict] = {}
     for name, e in raw.items():
         p = float(e["value"])
+        floor = floor_for(name, cfg)
         bench[name] = {
             "raw": e,
             "p": p,
-            "score": round(bench_score(p, anchor, mode), 2),
+            "floor": floor,
+            "score": round(bench_score(p, anchor, mode, floor), 2),
         }
 
     def component_score(bnames: list[str]) -> tuple[float | None, list[str]]:
@@ -80,10 +100,11 @@ def compute(run_dir: Path, weights_path: Path = WEIGHTS_PATH) -> dict:
 
     result: dict = {
         "generated_utc": datetime.now(timezone.utc).isoformat(timespec="seconds"),
-        "score_mode": f"{mode}, anchor={anchor}",
+        "score_mode": f"{mode}, anchor={anchor}, floor={cfg.get('score_floor', 0.5)} "
+                      f"(chance-level floors for multiple-choice)",
         "benchmarks": {
             n: {"accuracy": d["p"], "score": d["score"], "n": d["raw"].get("n"),
-                "engine": d["raw"].get("engine")}
+                "floor": d["floor"], "engine": d["raw"].get("engine")}
             for n, d in sorted(bench.items())
         },
         "intelligence_index": None,
@@ -118,7 +139,7 @@ def compute(run_dir: Path, weights_path: Path = WEIGHTS_PATH) -> dict:
         result["indices"][key] = {
             "label": spec["label"],
             "score": (
-                round(sum(s * w for s, w in zip(scores, weights_used)) / total_w, 2)
+                round(sum(s * w for s, w in zip(scores, weights_used, strict=True)) / total_w, 2)
                 if scores else None
             ),
             "n_components": len(scores),
@@ -133,7 +154,7 @@ def compute(run_dir: Path, weights_path: Path = WEIGHTS_PATH) -> dict:
 # ---------------------------------------------------------------------------
 
 def _fmt(x, nd=2):
-    return f"{x:.{nd}f}" if isinstance(x, (int, float)) else "—"
+    return f"{x:.{nd}f}" if isinstance(x, (int, float)) else "-"
 
 
 def write_report(run_dir: Path, profile_label: str, tier: str, data: dict,
@@ -146,7 +167,9 @@ def write_report(run_dir: Path, profile_label: str, tier: str, data: dict,
     if config:
         md.append(f"- **Base URL:** `{config.get('base_url')}`  ")
         md.append(f"- **Model ID:** `{config.get('model')}`")
-    md.append(f"- **Scoring:** {data['score_mode']} (anchor accuracy = 100 points)")
+    md.append(f"- **Scoring:** {data['score_mode']}")
+    if config and config.get("reasoning"):
+        md.append(f"- **Reasoning:** {config['reasoning']}")
     md.append("")
 
     ii = data["intelligence_index"]
@@ -162,18 +185,20 @@ def write_report(run_dir: Path, profile_label: str, tier: str, data: dict,
     md.append("")
     md.append("| Index | Score | Components run |")
     md.append("|---|---|---|")
-    for key, v in data["indices"].items():
+    for v in data["indices"].values():
         md.append(f"| {v['label']} | **{_fmt(v['score'])}** | {v['n_components']}/{v.get('n_components_total', '?')} |")
     md.append("")
 
     md.append("## Benchmark detail")
     md.append("")
-    md.append("| Benchmark | Engine | n | Accuracy | Score |")
-    md.append("|---|---|---|---|---|")
+    md.append("| Benchmark | Engine | n | Accuracy | Floor | Score |")
+    md.append("|---|---|---|---|---|---|")
     for name, d in data["benchmarks"].items():
+        fl = d.get("floor")
         md.append(
-            f"| {name} | {d.get('engine','—')} | {d.get('n') or '—'} "
-            f"| {d['accuracy']*100:.1f}% | {d['score']:.1f} |"
+            f"| {name} | {d.get('engine') or '-'} | {d.get('n') or '-'} "
+            f"| {d['accuracy']*100:.1f}% | {f'{fl*100:.0f}%' if fl is not None else '-'} "
+            f"| {d['score']:.1f} |"
         )
     md.append("")
 
@@ -187,11 +212,14 @@ def write_report(run_dir: Path, profile_label: str, tier: str, data: dict,
     md.append("## Method")
     md.append("")
     if data["score_mode"].startswith("logit"):
-        md.append("- Per-benchmark score: `clip(logit(p)/logit(anchor), 0, 100)`; "
-                  "accuracy at or below 50% scores 0, so one weak component "
-                  "pulls the geometric-mean Intelligence Index towards 0.")
+        md.append("- Per-benchmark score: logit scale from the benchmark's floor "
+                  "(0 points) to the anchor accuracy (100 points), "
+                  "`100 * (logit(p) - logit(floor)) / (logit(anchor) - logit(floor))`, "
+                  "clipped. Multiple-choice benchmarks use chance level as the floor.")
     else:
-        md.append("- Per-benchmark score: `clip(100 * p / anchor, 0, 100)` (linear).")
+        md.append("- Per-benchmark score: `100 * (p - floor) / (anchor - floor)`, "
+                  "clipped (linear). Multiple-choice benchmarks use chance level "
+                  "as the floor.")
     md.append("- Intelligence Index = geometric mean of its components; "
               "industry indexes = weighted mean using AA's published "
               "capability-index weights.")
@@ -199,8 +227,12 @@ def write_report(run_dir: Path, profile_label: str, tier: str, data: dict,
               "AutomationBench-AA, GDP.pdf, MLCR-AA, FrontierCode-AA) are proxied "
               "by local benchmarks; the mapping is in `weights.yaml` "
               "(`aa_component` fields).")
-    md.append("- Deterministic: fixed sample limits, fixed SWE-bench id list, "
-              "fixed Terminal-Bench task list, tau2 seed 300, greedy decoding.")
+    md.append("- Reproducible inputs: fixed sample limits, fixed SWE-bench id list, "
+              "fixed Terminal-Bench task list, tau2 seed 300, temperature 0 in "
+              "every engine. Server-side batching can still cause small run-to-run "
+              "differences.")
+    md.append("- Scores from runs at different reasoning levels are not directly "
+              "comparable; compare like with like.")
     md.append("")
 
     p = run_dir / "report.md"

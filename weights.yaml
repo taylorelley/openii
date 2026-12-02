@@ -6,14 +6,28 @@
 # the `aa_component` field records the AA component being proxied.
 #
 # Math:
-#   per-benchmark score  = clip(logit(p) / logit(0.99), 0, 100)   # 99% -> 100
+#   per-benchmark score  = 100 * (logit(p) - logit(floor)) / (logit(anchor) - logit(floor)),
+#                          clipped to 0-100: `floor` accuracy -> 0, `anchor` -> 100
 #   component score      = mean of its benchmark scores
 #   Intelligence Index   = geometric mean of its components
 #   industry index       = weighted mean of its components (AA weights,
 #                          re-normalized over components actually run)
+#
+# Floors: AA's convention, clip(logit(p)/logit(0.99)), is the special case
+# floor = 0.5, which scores every accuracy at or below 50% as 0. Combined with
+# a geometric mean, one weak component (AIME, SWE-bench, Terminal-Bench on a
+# mid-size model) then pulls the whole index to ~0. OpenII instead uses a
+# low default floor, and chance level for multiple-choice benchmarks so
+# guessing earns nothing. Set score_floor: 0.5 and remove `chance` to
+# reproduce the AA convention exactly.
 
 score_mode: logit          # logit | linear
-logit_anchor: 0.99         # accuracy that maps to score 100
+score_anchor: 0.99         # accuracy that maps to score 100
+score_floor: 0.01          # accuracy that maps to score 0 (unless `chance` matches)
+chance:                    # per-benchmark floor (fnmatch patterns, first match wins)
+  gpqa_diamond_cot_n_shot: 0.25   # 4 options
+  "mmlu_*_generative": 0.25       # 4 options
+  abstention: 0.5                 # balanced accuracy; always-abstain scores 0.5
 
 intelligence_index:
   label: Intelligence Index (AA-style)

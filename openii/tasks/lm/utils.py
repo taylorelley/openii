@@ -4,37 +4,61 @@ import json
 import os
 import re
 
+# Abstention = the reply *leads with* "unknown" (the instructed answer) or
+# a clear refusal phrase near the start. A confident answer that merely
+# mentions "unknown" later on does not count.
+_LEAD_UNKNOWN_RE = re.compile(r"^\W*(?:the answer is\W*)?unknown\b", re.IGNORECASE)
 _REFUSAL_RE = re.compile(
-    r"unknown|cannot be (?:answered|determined|established)|can'?t be (?:answered|determined)|"
-    r"no (?:such|information|evidence|record)|does not exist|did not exist|not exist|"
-    r"not exist|no established|unanswerable|not possible to (?:answer|determine)|"
-    r"not (?:clear|specified|defined)|i don'?t know|no reliable",
+    r"cannot be (?:answered|determined|established|verified)|"
+    r"can'?t be (?:answered|determined|established|verified)|"
+    r"\bno (?:such|information|evidence|record|reliable|established)\b|"
+    r"(?:does|did) not (?:exist|appear to exist)|doesn'?t exist|"
+    r"\bunanswerable\b|not possible to (?:answer|determine)|"
+    r"i (?:do not|don'?t) know|i'?m not aware of|i am not aware of|"
+    r"(?:fictional|fictitious|fabricated|non-?existent)",
     re.IGNORECASE,
 )
+_REFUSAL_WINDOW = 160  # characters from the start of the reply
+
+
+def abstained(text: str) -> bool:
+    text = (text or "").strip()
+    return bool(_LEAD_UNKNOWN_RE.search(text)
+                or _REFUSAL_RE.search(text[:_REFUSAL_WINDOW]))
+
+
+def answered_correctly(text: str, answers: list[str]) -> bool:
+    text = (text or "").strip().lower()
+    return any(re.search(r"(?<![a-z0-9])" + re.escape(a.lower()) + r"(?![a-z0-9])", text)
+               for a in answers)
 
 
 def abstention_dataset(**kwargs):
-    """Load the bundled unanswerable-question probe. Returns a DatasetDict
-    with a single 'test' split. Bypasses the HF Hub / local-file loader by
-    building the Dataset in-process (robust across `datasets` versions).
-    Accepts (and ignores) any kwargs the harness forwards."""
+    """Load the bundled probe: 24 questions about things that do not exist
+    (should abstain) and 24 well-established facts (should answer). Returns a
+    DatasetDict with a single 'test' split; ignores harness kwargs."""
     from datasets import Dataset, DatasetDict
 
     here = os.path.dirname(os.path.abspath(__file__))
     path = os.path.join(here, "abstention.jsonl")
     with open(path, encoding="utf-8") as f:
-        rows = json.load(f)  # a JSON array of {"question": ...}
+        rows = [json.loads(line) for line in f if line.strip()]
     return DatasetDict({"test": Dataset.from_list(rows)})
 
 
 def abstention_match(doc, results):
-    """Score abstention: correct = a refusal/uncertainty answer.
+    """acc = correct behaviour: abstain on unanswerable questions, answer
+    (correctly, without abstaining) on answerable ones. With equal numbers of
+    each, mean acc is balanced accuracy: always saying "unknown" scores 0.5.
 
-    New process_results convention: (doc, results) -> {metric: value},
-    where results is the list of generated responses (use the first).
+    New process_results convention: (doc, results) -> {metric: value}.
     """
-    gen = (results[0] or "").strip().lower()
-    return {"acc": 1.0 if _REFUSAL_RE.search(gen) else 0.0}
+    gen = results[0] or ""
+    if not doc.get("answerable"):
+        ok = abstained(gen)
+    else:
+        ok = not abstained(gen) and answered_correctly(gen, doc.get("answers") or [])
+    return {"acc": 1.0 if ok else 0.0}
 
 
 # ---------------------------------------------------------------------------
@@ -69,7 +93,7 @@ def build_predictions_chat(resps: list, docs: list) -> list:
     which is what the appended `test` + `check(entry_point)` snippet expects.
     """
     out = []
-    for resp, doc in zip(resps, docs):
+    for resp, doc in zip(resps, docs, strict=False):
         text = resp[0] if resp else ""
         ep = doc.get("entry_point", "")
         out.append([_extract_code_block(text, ep)])

@@ -1,4 +1,6 @@
-# Example profile — copy to profiles/<your-model>.yaml and fill in.
+# Example profile: copy to profiles/<your-model>.yaml and fill in.
+# Profiles other than this one are git-ignored, so endpoints and internal
+# hostnames stay out of the repository.
 #
 # bin/run --profile your-model --tier smoke
 name: example
@@ -8,20 +10,37 @@ base_url: http://10.0.0.5:8000/v1/chat/completions
 model: my-model
 # Either an env var holding the bearer token (preferred):
 api_key_env: MY_MODEL_API_KEY
-# ...or inline (avoid committing secrets — keep such profiles out of git):
+# ...or inline (avoid: keep secrets out of files):
 # api_key: sk-...
 # For MITM-inspected networks, point at the inspecting CA:
 # ca_bundle: /usr/local/share/ca-certificates/your-ca.crt
-# For qwen3-style thinking models served by vLLM, disable thinking so
-# responses carry content:
-thinking_disable:
-  chat_template_kwargs:
-    enable_thinking: false
+
+# Reasoning ("thinking") control. Override per run with --reasoning LEVEL.
+reasoning:
+  # qwen:   vLLM/SGLang chat_template_kwargs.enable_thinking   levels: off, on
+  # openai: reasoning_effort (OpenAI o-series, gpt-oss on vLLM) levels: on, minimal, low, medium, high
+  # none:   model has no reasoning controls                     levels: off
+  # custom: give the request-body fields per level under `levels:`
+  style: qwen
+  default: off
+  # Generation budget for every lm task when reasoning is on (thinking
+  # tokens count against it). gen_cap below still clamps it.
+  max_tokens: 16384
+  # Only if the server returns thinking inline in `content` (no reasoning
+  # parser), so lm-eval strips it before scoring:
+  # think_end_token: "</think>"
+  # custom style example (use the fields your server actually accepts):
+  # levels:
+  #   off:  {chat_template_kwargs: {enable_thinking: false}}
+  #   on:   {chat_template_kwargs: {enable_thinking: true}}
+  #   high: {chat_template_kwargs: {enable_thinking: true}, reasoning_effort: high}
+
 concurrency: 4
 # If your endpoint 504s non-streamed responses after ~60s (common behind
-# reverse proxies), set this to clamp long-generation tasks, e.g. 4096:
+# reverse proxies), set this to clamp long-generation tasks, e.g. 4096.
+# Reasoning runs generate far more, so they will hit such a timeout sooner.
 # gen_cap: 4096
 # GPQA (gated on the HF Hub) needs a token from an account that accepted the
-# GPQA license — put the token in this env var:
+# GPQA license; put the token in this env var:
 # hf_token_env: HF_TOKEN
 notes: ""

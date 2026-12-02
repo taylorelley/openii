@@ -1,16 +1,17 @@
-"""SWE-bench Lite runner: mini-swe-agent agent pass + optional docker eval.
+"""SWE-bench Lite runner: mini-swe-agent (sandboxed) + docker eval.
 
-Agent pass: per-instance git clone at base commit, mini-swe-agent (yolo),
-capture `git diff HEAD` as the model patch.
+Agent pass: `mini-extra swebench` runs every instance inside that instance's
+official SWE-bench docker image (the same environment the evaluation uses),
+so model-issued shell commands never run on the host. Predictions are saved
+per instance as they finish, and a re-run into the same run dir skips
+instances already predicted.
 Eval: `swebench eval lite` in docker (resolved %).
 """
 
 from __future__ import annotations
 
 import json
-import os
-import shutil
-import subprocess
+import re
 from pathlib import Path
 
 import yaml
@@ -21,7 +22,10 @@ SWE = ROOT / "vendor" / "swe-bench"
 VENV = SWE / ".venv"
 IDS_FILE = ROOT / "openii" / "tasks" / "swe_ids_lite.json"
 DATASET = "princeton-nlp/SWE-bench_Lite"
-MAX_STEPS = 30
+SUBSET, SPLIT = "lite", "test"
+# Agent step budget per instance. (The previous runner set `max_steps`, which
+# mini-swe-agent does not recognise, so it ran unbounded.)
+STEP_LIMIT = 100
 
 NAME = "swe"
 
@@ -31,13 +35,22 @@ def _ids(tier) -> list[str]:
     return all_ids[: tier.swebench]
 
 
-def _mswea_config(profile: Profile, out: Path) -> Path | None:
-    """mini-swe-agent override: yolo mode + (if thinking model) thinking off."""
-    cfg: dict = {"agent": {"mode": "yolo", "max_steps": MAX_STEPS}}
-    if profile.thinking_disable:
-        cfg["model"] = {
-            "model_kwargs": {"extra_body": profile.thinking_disable}
-        }
+def _filter_regex(ids: list[str]) -> str:
+    """Anchored regex matching exactly `ids` (mini-extra --filter uses re.match)."""
+    return "^(" + "|".join(re.escape(i) for i in ids) + ")$"
+
+
+def _mswea_config(profile: Profile, out: Path) -> Path:
+    """Overrides on top of mini-swe-agent's bundled swebench.yaml."""
+    model_kwargs: dict = {"temperature": 0.0}
+    extra = profile.reasoning.extra()
+    if extra:
+        model_kwargs["extra_body"] = extra
+    cfg: dict = {
+        "agent": {"step_limit": STEP_LIMIT},
+        "environment": {"environment_class": "docker"},
+        "model": {"model_kwargs": model_kwargs, "cost_tracking": "ignore_errors"},
+    }
     path = out / NAME / "mswea.yaml"
     path.parent.mkdir(parents=True, exist_ok=True)
     path.write_text(yaml.safe_dump(cfg, sort_keys=False))
@@ -53,134 +66,91 @@ def _agent_env(profile: Profile) -> dict:
     return env
 
 
-def _run_instance(inst_id: str, row: dict, profile: Profile,
-                  workdir: Path, cfg_paths: list[Path], logf) -> str:
-    repo, base_commit, problem = row["repo"], row["base_commit"], row["problem_statement"]
-    org, name = repo.split("/")
-    testbed = workdir / inst_id / name
-    if testbed.exists():
-        shutil.rmtree(testbed)
-    testbed.mkdir(parents=True)
-    logf.write(f"\n=== {inst_id}: {repo} @ {base_commit[:12]}\n".encode())
-    for cmd in (
-            ["git", "init", str(testbed)],
-            ["git", "fetch", "--depth", "1", "--no-tags",
-             f"https://github.com/{org}/{name}.git", base_commit],
-            ["git", "checkout", "FETCH_HEAD"],
-            ["git", "config", "user.email", "eval@local"],
-            ["git", "config", "user.name", "eval"],
-        ):
-            subprocess.run(cmd, cwd=testbed, check=True,
-                           stdout=logf, stderr=subprocess.STDOUT)
+def _bundled_config() -> Path:
+    cfg = next(iter(VENV.glob(
+        "lib/python*/site-packages/minisweagent/config/benchmarks/swebench.yaml")), None)
+    if cfg is None:
+        raise RuntimeError("cannot locate mini-swe-agent swebench.yaml in swe venv")
+    return cfg
 
-    task_text = (
-        f"{problem}\n\n"
-        f"IMPORTANT: Work only in the current directory. Submit your final answer "
-        f"as a unified diff of the source files you changed (exclude any test or "
-        f"repro scripts you created)."
-    )
-    cmd = [
-        str(VENV / "bin" / "mini-swe-agent"),
-        "-m", profile.litellm_model,
-        "-t", task_text,
-        "-y",
-    ]
-    for c in cfg_paths:
-        cmd += ["-c", str(c)]
-    r = subprocess.run(cmd, cwd=testbed, env=_agent_env(profile),
-                       stdout=logf, stderr=subprocess.STDOUT, text=False)
-    logf.write(f"\n[mini-swe-agent exit {r.returncode}]\n".encode())
-    return subprocess.run(
-        ["git", "diff", "HEAD"], cwd=testbed,
-        capture_output=True, text=True,
-    ).stdout.strip()
+
+def _load_preds(agent_dir: Path, ids: list[str], model: str) -> list[dict]:
+    """preds.json (dict keyed by instance id) -> rows in `ids` order. Instances
+    the agent never reached get an empty patch (scored as unresolved)."""
+    pj = agent_dir / "preds.json"
+    got = read_json(pj) if pj.exists() else {}
+    rows = []
+    for i in ids:
+        p = got.get(i) or {}
+        rows.append({
+            "instance_id": i,
+            "model_name_or_path": p.get("model_name_or_path") or model,
+            "model_patch": p.get("model_patch") or "",
+        })
+    return rows
+
+
+def _parse_resolved(text: str) -> int | None:
+    resolved = None
+    for line in text.splitlines():
+        if "Instances resolved:" in line:
+            resolved = int(line.split("Instances resolved:")[1].strip().split("/")[0])
+    return resolved
 
 
 def run(profile: Profile, tier, out: Path) -> None:
-    ensure_bin(VENV / "bin" / "mini-swe-agent")
+    mini_extra = VENV / "bin" / "mini-extra"
+    ensure_bin(mini_extra)
     if tier.swebench is None:
         return
     ids = _ids(tier)
-    print(f"[swe] {len(ids)} instances from {DATASET}")
+    agent_dir = out / NAME / "agent"
+    agent_dir.mkdir(parents=True, exist_ok=True)
+    print(f"[swe] {len(ids)} instances from {DATASET} (agent in per-instance docker)")
 
-    import datasets  # from the swe-bench venv's site-packages
+    cmd = [
+        str(mini_extra), "swebench",
+        "--subset", SUBSET, "--split", SPLIT,
+        "--filter", _filter_regex(ids),
+        "-o", str(agent_dir),
+        "-m", profile.litellm_model,
+        "-w", str(max(1, profile.concurrency // 2)),
+        "-c", str(_bundled_config()),
+        "-c", str(_mswea_config(profile, out)),
+    ]
+    r = sh(cmd, cwd=out / NAME, env=_agent_env(profile), log=out / NAME / "agent.log")
+    if r.returncode != 0:
+        print(f"[swe] agent batch exited rc={r.returncode}; collecting what finished")
 
-    ds = datasets.load_dataset(DATASET, split="test")
-    by_id = {r["instance_id"]: r for r in ds}
-    missing = [i for i in ids if i not in by_id]
-    if missing:
-        raise RuntimeError(f"instances not in {DATASET}: {missing}")
-
-    workdir = out / NAME / "workspaces"
+    rows = _load_preds(agent_dir, ids, profile.litellm_model)
     preds = out / NAME / "preds.jsonl"
-    preds.parent.mkdir(parents=True, exist_ok=True)
-    pkg_cfg = next(iter(VENV.glob(
-        "lib/python*/site-packages/minisweagent/config/mini.yaml")), None)
-    if pkg_cfg is None:
-        raise RuntimeError("cannot locate mini-swe-agent default config in swe venv")
-    local_cfg = _mswea_config(profile, out)
-    cfg_paths = [pkg_cfg, local_cfg]
+    preds.write_text("\n".join(json.dumps(x) for x in rows) + "\n")
+    n_empty = sum(1 for x in rows if not x["model_patch"])
+    print(f"[swe] {len(ids) - n_empty}/{len(ids)} non-empty patches")
+    detail = {
+        "agent": "mini-swe-agent (swebench batch, docker)",
+        "step_limit": STEP_LIMIT,
+        "n_empty_patches": n_empty,
+        "preds": str(preds),
+    }
 
-    rows = []
-    for i, inst_id in enumerate(ids, 1):
-        logp = out / NAME / f"{inst_id}.log"
-        print(f"[swe] ({i}/{len(ids)}) {inst_id}")
-        with open(logp, "ab") as logf:
-            try:
-                patch = _run_instance(
-                    inst_id, by_id[inst_id], profile, workdir, cfg_paths, logf
-                )
-            except (subprocess.SubprocessError, OSError) as e:
-                # e.g. a transient git fetch failure: score this instance as
-                # unresolved (empty patch) rather than abort the whole engine.
-                logf.write(f"\n[openii] instance setup failed: {e}\n".encode())
-                print(f"[swe]   {inst_id}: FAILED ({e}); recorded as empty patch")
-                patch = ""
-        if not patch:
-            print(f"[swe]   {inst_id}: empty patch")
-        rows.append({
-            "instance_id": inst_id,
-            "model_name_or_path": profile.litellm_model,
-            "model_patch": patch,
-        })
-        # write after every instance so a crash keeps the work done so far
-        preds.write_text("\n".join(json.dumps(r) for r in rows) + "\n")
-
-    benchmarks: dict = {"swebench": {
-        "value": 0.0,
-        "n": len(ids),
-        "detail": {
-            "agent_pass": True,
-            "n_empty_patches": sum(1 for r in rows if not r["model_patch"]),
-            "preds": str(preds),
-            "evaluated": False,
-        },
-    }}
     if not tier.swebench_eval:
         # Unevaluated patches have no resolved rate. Don't emit a scored
         # benchmark (a 0.0 here would zero the geometric-mean index).
         write_json(out / f"{NAME}.json", {
-            "engine": NAME, "benchmarks": {},
-            "agent_only": benchmarks["swebench"]["detail"] | {"n": len(ids)},
+            "engine": NAME, "benchmarks": {}, "agent_only": detail | {"n": len(ids)},
         })
         print("[swe] agent-only mode (no docker eval); not scored")
         return
 
-    # ---- docker eval ----
     print(f"[swe] swebench eval (docker) on {len(ids)} instances ...")
-    idf = out / NAME / "ids.txt"
-    idf.write_text("\n".join(ids) + "\n")
     r = sh([
         str(VENV / "bin" / "swebench"), "eval", "lite",
         "-p", str(preds),
         *sum((["-i", i] for i in ids), []),
         "-j", str(max(1, profile.concurrency // 2)),
     ], cwd=out / NAME, log=out / NAME / "eval.log")
-    text = (out / NAME / "eval.log").read_text(errors="replace")
-    resolved = None
-    for line in text.splitlines():
-        if "Instances resolved:" in line:
-            resolved = int(line.split("Instances resolved:")[1].strip().split("/")[0])
+    resolved = _parse_resolved((out / NAME / "eval.log").read_text(errors="replace"))
     if resolved is None:
         raise RuntimeError(
             "swebench eval did not report resolved count; see "
@@ -188,6 +158,6 @@ def run(profile: Profile, tier, out: Path) -> None:
         )
     value = resolved / len(ids)
     print(f"[swe] resolved {resolved}/{len(ids)} = {value:.3f}")
-    benchmarks["swebench"]["value"] = value
-    benchmarks["swebench"]["detail"]["evaluated"] = True
-    write_json(out / f"{NAME}.json", {"engine": NAME, "benchmarks": benchmarks})
+    write_json(out / f"{NAME}.json", {"engine": NAME, "benchmarks": {"swebench": {
+        "value": value, "n": len(ids), "detail": detail | {"resolved": resolved},
+    }}})

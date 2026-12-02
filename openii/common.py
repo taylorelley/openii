@@ -4,7 +4,6 @@ from __future__ import annotations
 
 import json
 import os
-import shutil
 import subprocess
 import time
 from dataclasses import dataclass, field
@@ -22,6 +21,111 @@ class ConfigError(RuntimeError):
     pass
 
 
+REASONING_LEVELS = ("off", "on", "minimal", "low", "medium", "high")
+
+# Request-body fields per reasoning level, by server convention. Fields are
+# sent at the top level of the chat-completions body (lm-eval merges them into
+# the payload; litellm-based engines send them as `extra_body`).
+_QWEN = {
+    "off": {"chat_template_kwargs": {"enable_thinking": False}},
+    "on": {"chat_template_kwargs": {"enable_thinking": True}},
+}
+_OPENAI = {lvl: {"reasoning_effort": lvl} for lvl in ("minimal", "low", "medium", "high")}
+_OPENAI["on"] = {"reasoning_effort": "medium"}
+REASONING_STYLES: dict[str, dict[str, dict]] = {
+    "qwen": _QWEN,            # vLLM/SGLang chat_template_kwargs.enable_thinking (on/off only)
+    "openai": _OPENAI,        # reasoning_effort (OpenAI o-series, gpt-oss on vLLM)
+    "none": {"off": {}},      # no reasoning controls: send nothing
+}
+
+
+def _level_name(v) -> str:
+    """YAML 1.1 reads bare off/on as booleans; map them back to level names."""
+    if v is True:
+        return "on"
+    if v is False:
+        return "off"
+    return str(v).lower()
+
+
+@dataclass
+class Reasoning:
+    """How to switch a model's reasoning ("thinking") on/off or set its level.
+
+    style:   qwen | openai | none | custom
+    level:   the level this run uses (off | on | minimal | low | medium | high)
+    levels:  custom style only: {level: {request-body fields}}
+    max_tokens: generation budget for every lm task when reasoning is on
+             (thinking tokens count against max_tokens, so task defaults of
+             128-1024 tokens would truncate the answer)
+    think_end_token: set (e.g. "</think>") when the server returns the
+             thinking inline in `content` instead of a separate field
+    """
+
+    style: str = "none"
+    level: str = "off"
+    levels: dict = field(default_factory=dict)
+    max_tokens: int = 16384
+    think_end_token: str | None = None
+
+    def table(self) -> dict[str, dict]:
+        if self.style == "custom":
+            return self.levels
+        if self.style not in REASONING_STYLES:
+            raise ConfigError(
+                f"reasoning.style must be one of {sorted(REASONING_STYLES) + ['custom']}, "
+                f"got {self.style!r}"
+            )
+        return REASONING_STYLES[self.style]
+
+    def validate(self) -> None:
+        if self.level not in REASONING_LEVELS:
+            raise ConfigError(
+                f"reasoning level must be one of {list(REASONING_LEVELS)}, got {self.level!r}"
+            )
+        table = self.table()
+        if self.level not in table:
+            raise ConfigError(
+                f"reasoning style {self.style!r} has no level {self.level!r} "
+                f"(supported: {sorted(table)})"
+            )
+
+    @property
+    def on(self) -> bool:
+        return self.level != "off"
+
+    def extra(self, level: str | None = None) -> dict:
+        """Request-body fields for `level` (default: this run's level)."""
+        return dict(self.table()[level or self.level])
+
+    def aux_extra(self) -> dict:
+        """Fields for helper roles (tau2 user simulator, judges): reasoning off
+        where the style supports it, so only the model under test varies."""
+        return self.extra("off") if "off" in self.table() else {}
+
+    def describe(self) -> str:
+        return f"{self.level} ({self.style})"
+
+    @classmethod
+    def from_profile(cls, d: dict) -> Reasoning:
+        r = d.get("reasoning")
+        if r is None:
+            # legacy profiles: `thinking_disable: {...}` = custom style, off only
+            td = d.get("thinking_disable") or {}
+            return cls(style="custom", level="off", levels={"off": td}) if td else cls()
+        if not isinstance(r, dict):
+            raise ConfigError("reasoning: must be a mapping (see profiles/example.yaml)")
+        style = r.get("style", "none")
+        default = r.get("default", "off" if style != "openai" else "medium")
+        return cls(
+            style=style,
+            level=_level_name(default),
+            levels={_level_name(k): v or {} for k, v in (r.get("levels") or {}).items()},
+            max_tokens=int(r.get("max_tokens", 16384)),
+            think_end_token=r.get("think_end_token"),
+        )
+
+
 @dataclass
 class Profile:
     name: str
@@ -31,14 +135,14 @@ class Profile:
     api_key: str = ""
     api_key_env: str | None = None
     ca_bundle: str | None = None
-    thinking_disable: dict = field(default_factory=dict)
+    reasoning: Reasoning = field(default_factory=Reasoning)
     concurrency: int = 4
     gen_cap: int | None = None  # clamp max_gen_toks for cap_gen tasks (API timeout)
     hf_token_env: str | None = None  # env var with an HF token (gated datasets: GPQA)
     notes: str = ""
 
     @classmethod
-    def load(cls, name: str) -> "Profile":
+    def load(cls, name: str) -> Profile:
         p = PROFILES_DIR / f"{name}.yaml"
         if not p.exists():
             available = sorted(q.stem for q in PROFILES_DIR.glob("*.yaml"))
@@ -47,16 +151,16 @@ class Profile:
             )
         d = yaml.safe_load(p.read_text())
         prof = cls(
-            name=d["name"],
-            label=d.get("label", d["name"]),
+            name=d.get("name", name),
+            label=d.get("label", d.get("name", name)),
             base_url=d["base_url"].rstrip("/"),
             model=d["model"],
             api_key=d.get("api_key", ""),
             api_key_env=d.get("api_key_env"),
             ca_bundle=d.get("ca_bundle"),
-            thinking_disable=d.get("thinking_disable") or {},
+            reasoning=Reasoning.from_profile(d),
             concurrency=int(d.get("concurrency", 4)),
-            gen_cap=d.get("gen_cap"),
+            gen_cap=int(d["gen_cap"]) if d.get("gen_cap") else None,
             hf_token_env=d.get("hf_token_env"),
             notes=d.get("notes", ""),
         )
@@ -72,30 +176,41 @@ class Profile:
                 f"profile '{name}': api key empty (env {prof.api_key_env} not set?)"
             )
         _check_base_url(prof.base_url, f"profile '{name}'")
+        prof.reasoning.validate()
         return prof
 
     @classmethod
     def adhoc(
-        cls, label: str, base_url: str, model: str, api_key_env: str | None
-    ) -> "Profile":
+        cls, label: str, base_url: str, model: str, api_key_env: str | None,
+        reasoning_style: str | None = None, ca_bundle: str | None = None,
+    ) -> Profile:
         _check_base_url(base_url.rstrip("/"), "ad-hoc run")
         key = os.environ.get(api_key_env or "", "")
         if not key:
             raise ConfigError("ad-hoc run: --api-key-env must point at a set env var")
-        return cls(
-            name=label,
+        style = reasoning_style or ("qwen" if "qwen" in model.lower() else "none")
+        prof = cls(
+            name=_safe_name(label),
             label=label,
             base_url=base_url.rstrip("/"),
             model=model,
             api_key=key,
             api_key_env=api_key_env,
-            thinking_disable={"chat_template_kwargs": {"enable_thinking": False}}
-            if "qwen" in model.lower()
-            else {},
+            ca_bundle=ca_bundle,
+            reasoning=Reasoning(style=style, level="medium" if style == "openai" else "off"),
             concurrency=4,
             gen_cap=4096,
             notes="ad-hoc profile",
         )
+        prof.reasoning.validate()
+        return prof
+
+    def with_reasoning(self, level: str | None) -> Profile:
+        """Override the reasoning level (CLI --reasoning)."""
+        if level:
+            self.reasoning.level = level
+            self.reasoning.validate()
+        return self
 
     # --- derived helpers -------------------------------------------------
 
@@ -123,6 +238,12 @@ class Profile:
             if tok:
                 env["HF_TOKEN"] = tok
         return env
+
+
+def _safe_name(s: str) -> str:
+    """A label made safe for use as a results directory name."""
+    import re
+    return re.sub(r"[^A-Za-z0-9._-]+", "-", s).strip("-") or "adhoc"
 
 
 def _check_base_url(url: str, who: str) -> None:
@@ -159,9 +280,10 @@ def _merged_ca_bundle(ca_path: str) -> str:
     return str(cache)
 
 
-def run_dir_for(profile: str, tier: str, timestamp: str | None = None) -> Path:
+def run_dir_for(profile: str, tier: str, reasoning: str = "off",
+                timestamp: str | None = None) -> Path:
     ts = timestamp or time.strftime("%Y%m%d-%H%M%S")
-    d = RESULTS_DIR / profile / tier / ts
+    d = RESULTS_DIR / profile / tier / f"{ts}_reasoning-{reasoning}"
     d.mkdir(parents=True, exist_ok=True)
     return d
 

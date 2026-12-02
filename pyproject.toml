@@ -1,0 +1,31 @@
+[project]
+name = "openii"
+version = "0.2.0"
+description = "OpenII (Open Intelligence Index): repeatable model evaluation suite (AA-style indexes)"
+requires-python = ">=3.10"
+dependencies = ["pyyaml", "requests", "rich", "datasets"]
+
+[project.optional-dependencies]
+test = ["pytest", "ruff"]
+
+[build-system]
+requires = ["setuptools>=68"]
+build-backend = "setuptools.build_meta"
+
+[tool.setuptools.packages.find]
+include = ["openii*"]
+
+[tool.setuptools.package-data]
+openii = ["tasks/*.json", "tasks/lm/*"]
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+
+[tool.ruff]
+line-length = 100
+target-version = "py310"
+extend-exclude = ["vendor", "results"]
+
+[tool.ruff.lint]
+select = ["E", "F", "W", "I", "B", "UP"]
+ignore = ["E501"]

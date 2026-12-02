@@ -5,3 +5,6 @@ __pycache__/
 *.pyc
 .DS_Store
 .cache/
+# model profiles are local (endpoints, internal hostnames); only the example is tracked
+profiles/*.yaml
+!profiles/example.yaml

@@ -15,9 +15,10 @@ guarded); only applied when the profile carries a ca_bundle.
 from __future__ import annotations
 
 import json
+import os
 from pathlib import Path
 
-from ..common import Profile, ensure_bin, sh, write_json
+from ..common import ROOT, Profile, ensure_bin, sh, write_json
 from ..tiers import TB_DATASET
 
 TB = Path(__file__).resolve().parents[2] / "vendor" / "terminal-bench"
@@ -143,6 +144,10 @@ def run(profile: Profile, tier, out: Path) -> None:
     if not tier.terminal_bench:
         return
     env = profile.env()
+    # openii.tb_agent (terminus-2 + reasoning fields) must be importable in
+    # the terminal-bench venv.
+    env["PYTHONPATH"] = os.pathsep.join(filter(None, [str(ROOT), env.get("PYTHONPATH")]))
+    env["OPENII_EXTRA_BODY"] = json.dumps(profile.reasoning.extra())
     out_dir = out / NAME
     log = out_dir / "run.log"
 
@@ -153,7 +158,7 @@ def run(profile: Profile, tier, out: Path) -> None:
 
     cmd = [
         str(CLI), "run",
-        "--agent", "terminus-2",
+        "--agent-import-path", "openii.tb_agent:OpenIITerminus2",
         "--model", profile.litellm_model,
         "--agent-kwarg", f"api_base={profile.base_root}",
         "--agent-kwarg", "temperature=0",
@@ -180,7 +185,7 @@ def run(profile: Profile, tier, out: Path) -> None:
                 "n": n,
                 "detail": {
                     "metric": "task pass rate (is_resolved)",
-                    "agent": "terminus-2 (host-side litellm)",
+                    "agent": "terminus-2 (host-side litellm, OpenII extra_body wrapper)",
                     "dataset": TB_DATASET,
                     "tasks": results,
                 },

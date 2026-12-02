@@ -67,3 +67,129 @@ def test_swe_id_list_covers_full_tier():
     ids = common.read_json(common.TASKS_DIR / "swe_ids_lite.json")
     assert len(ids) == 300 and ids == sorted(ids) and len(set(ids)) == 300
     assert TIERS["full"].swebench <= len(ids)
+
+
+# --- reasoning ----------------------------------------------------------
+
+def _write_profile(monkeypatch, tmp_path, body: str):
+    monkeypatch.setattr(common, "PROFILES_DIR", tmp_path)
+    monkeypatch.setenv("K", "x")
+    (tmp_path / "p.yaml").write_text(
+        "name: p\nbase_url: http://h/v1/chat/completions\nmodel: qwen-x\n"
+        "api_key_env: K\n" + body)
+    return Profile.load("p")
+
+
+def test_example_profile_reasoning(monkeypatch):
+    monkeypatch.setenv("MY_MODEL_API_KEY", "k")
+    p = Profile.load("example")
+    # YAML reads bare `off` as False; it must come back as the level name
+    assert p.reasoning.level == "off" and p.reasoning.style == "qwen"
+    assert p.reasoning.extra() == {"chat_template_kwargs": {"enable_thinking": False}}
+
+
+def test_reasoning_styles(monkeypatch, tmp_path):
+    p = _write_profile(monkeypatch, tmp_path, "reasoning: {style: openai}\n")
+    assert p.reasoning.level == "medium"
+    assert p.reasoning.extra() == {"reasoning_effort": "medium"}
+    assert p.reasoning.aux_extra() == {}  # openai style has no "off"
+    p.with_reasoning("high")
+    assert p.reasoning.extra() == {"reasoning_effort": "high"}
+    with pytest.raises(ConfigError, match="no level 'off'"):
+        p.with_reasoning("off")
+
+
+def test_qwen_style_has_no_effort_levels(monkeypatch, tmp_path):
+    p = _write_profile(monkeypatch, tmp_path, "reasoning: {style: qwen, default: on}\n")
+    assert p.reasoning.on and p.reasoning.aux_extra() == {
+        "chat_template_kwargs": {"enable_thinking": False}}
+    with pytest.raises(ConfigError, match="supported: \\['off', 'on'\\]"):
+        p.with_reasoning("high")
+
+
+def test_custom_style_and_bool_keys(monkeypatch, tmp_path):
+    p = _write_profile(monkeypatch, tmp_path, (
+        "reasoning:\n  style: custom\n  default: on\n  levels:\n"
+        "    off: {think: false}\n    on: {think: true}\n    high: {think: true, budget: 9}\n"))
+    assert p.reasoning.extra() == {"think": True}
+    assert p.with_reasoning("high").reasoning.extra() == {"think": True, "budget": 9}
+    assert p.reasoning.aux_extra() == {"think": False}
+
+
+def test_legacy_thinking_disable(monkeypatch, tmp_path):
+    p = _write_profile(monkeypatch, tmp_path,
+                       "thinking_disable:\n  chat_template_kwargs: {enable_thinking: false}\n")
+    assert p.reasoning.style == "custom" and p.reasoning.level == "off"
+    assert p.reasoning.extra() == {"chat_template_kwargs": {"enable_thinking": False}}
+    with pytest.raises(ConfigError):
+        p.with_reasoning("on")
+
+
+def test_bad_style_rejected(monkeypatch, tmp_path):
+    with pytest.raises(ConfigError, match="reasoning.style"):
+        _write_profile(monkeypatch, tmp_path, "reasoning: {style: magic}\n")
+
+
+def test_adhoc_reasoning_defaults(monkeypatch):
+    monkeypatch.setenv("K", "x")
+    url = "http://h/v1/chat/completions"
+    assert Profile.adhoc("Qwen 3/27b", url, "Qwen3-27B", "K").reasoning.style == "qwen"
+    p = Profile.adhoc("Qwen 3/27b", url, "gpt-oss", "K")
+    assert p.reasoning.style == "none" and p.name == "Qwen-3-27b"
+    assert Profile.adhoc("x", url, "gpt-oss", "K", "openai").reasoning.level == "medium"
+
+
+def test_run_dir_name_includes_reasoning(tmp_path, monkeypatch):
+    monkeypatch.setattr(common, "RESULTS_DIR", tmp_path)
+    d = common.run_dir_for("p", "smoke", "high", timestamp="20261201-000000")
+    assert d == tmp_path / "p" / "smoke" / "20261201-000000_reasoning-high"
+
+
+# --- run / resume (engines mocked) ----------------------------------------
+
+def _fake_engines(monkeypatch, calls):
+    class Fake:
+        def __init__(self, name):
+            self.name = name
+
+        def run(self, prof, tier, out):
+            calls.append((self.name, prof.reasoning.level, out))
+
+    monkeypatch.setattr(cli, "RUNNERS", {n: Fake(n) for n in cli.ENGINES})
+
+
+def test_run_and_resume(tmp_path, monkeypatch):
+    monkeypatch.setenv("MY_MODEL_API_KEY", "k")
+    monkeypatch.setattr(cli, "run_dir_for",
+                        lambda p, t, r: (tmp_path / f"{p}-{t}-{r}").resolve())
+    (tmp_path / "example-smoke-on").mkdir()
+    calls = []
+    _fake_engines(monkeypatch, calls)
+    assert cli.main(["run", "--profile", "example", "--tier", "smoke",
+                     "--only", "lm", "--reasoning", "on"]) == 0
+    out = tmp_path / "example-smoke-on"
+    cfg = common.read_json(out / "run_config.json")
+    assert cfg["reasoning"] == "on (qwen)" and cfg["engines"] == ["lm"]
+    assert calls == [("lm", "on", out)]
+
+    # resume into the same dir with another engine: engines are merged
+    calls.clear()
+    assert cli.main(["run", "--profile", "example", "--tier", "smoke", "--only", "tau3",
+                     "--reasoning", "on", "--run-dir", str(out)]) == 0
+    assert calls == [("tau3", "on", out)]
+    assert common.read_json(out / "run_config.json")["engines"] == ["lm", "tau3"]
+
+    # a different reasoning level must not be mixed into the same run
+    assert cli.main(["run", "--profile", "example", "--tier", "smoke",
+                     "--run-dir", str(out)]) == 2
+
+
+def test_run_dir_must_be_a_run(tmp_path, monkeypatch):
+    monkeypatch.setenv("MY_MODEL_API_KEY", "k")
+    assert cli.main(["run", "--profile", "example", "--tier", "smoke",
+                     "--run-dir", str(tmp_path)]) == 2
+
+
+def test_reasoning_level_unsupported_by_style_is_usage_error(monkeypatch):
+    monkeypatch.setenv("MY_MODEL_API_KEY", "k")
+    assert cli.main(["run", "--profile", "example", "--reasoning", "high"]) == 2

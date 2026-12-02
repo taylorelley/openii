@@ -15,32 +15,53 @@ NAME = "lm"
 
 def _model_args(prof: Profile) -> str:
     # NOTE: `generation_kwargs` is *not* a recognized model_arg for the API
-    # model classes in lm-eval — it is silently dropped, so passing the
-    # thinking-disable flag there does nothing. Extra per-request generation
-    # kwargs (including chat_template_kwargs) must be passed via --gen_kwargs,
-    # which merges into each task's generation_kwargs and reaches the payload.
-    return (
+    # model classes in lm-eval: it is silently dropped. Per-request fields
+    # (chat_template_kwargs, reasoning_effort, ...) go via --gen_kwargs, which
+    # lm-eval merges into the chat-completions payload.
+    args = (
         f"model={prof.model},"
         f"base_url={prof.base_url},"
-        f"timeout=300,"
+        f"timeout={900 if prof.reasoning.on else 300},"
         f"num_concurrent={prof.concurrency}"
     )
+    if prof.reasoning.on and prof.reasoning.think_end_token:
+        # server returns thinking inline in `content`: strip up to this token
+        args += f",think_end_token={prof.reasoning.think_end_token}"
+    return args
+
+
+def max_gen_toks(prof: Profile, spec) -> int | None:
+    """Generation budget override for a task, or None for the task default.
+
+    Reasoning on: every task gets reasoning.max_tokens, because thinking
+    tokens count against max_tokens and task defaults (128-1024) would cut the
+    answer off. profile.gen_cap (a gateway-timeout clamp) still applies.
+    Reasoning off: only long-generation (cap_gen) tasks are clamped.
+    """
+    if prof.reasoning.on:
+        budget = prof.reasoning.max_tokens
+        return min(budget, prof.gen_cap) if prof.gen_cap else budget
+    if spec.cap_gen and prof.gen_cap:
+        return prof.gen_cap
+    return None
 
 
 def _gen_kwargs_args(prof: Profile, spec) -> list[str]:
-    """Build --gen_kwargs: thinking-disable + gateway max-gen clamp.
+    """Build --gen_kwargs: reasoning fields + generation budget.
 
-    Some gateways 504s non-streamed responses past ~60s, so
-    long-generation tasks are clamped to profile.gen_cap. chat_template_kwargs
-    is required for thinking models (qwen) or the answer lands in `reasoning`
-    and `content` comes back null.
+    With reasoning on, task stop sequences are dropped (until=[]): servers
+    apply stop strings to the thinking text too, so a few-shot stop such as
+    "\n\n" would end generation inside the reasoning.
     """
     pairs: list[str] = []
-    for key, val in (prof.thinking_disable or {}).items():
+    for key, val in prof.reasoning.extra().items():
         # repr() is ast.literal_eval-compatible (True/False, single quotes).
         pairs.append(f"{key}={val!r}")
-    if spec.cap_gen and prof.gen_cap:
-        pairs.append(f"max_gen_toks={prof.gen_cap}")
+    mgt = max_gen_toks(prof, spec)
+    if mgt:
+        pairs.append(f"max_gen_toks={mgt}")
+    if prof.reasoning.on:
+        pairs.append("until=[]")
     if not pairs:
         return []
     return ["--gen_kwargs"] + pairs
@@ -105,6 +126,14 @@ def _parse_task(outdir: Path, task: str, metric: str) -> dict:
     return {"value": value, "n": n, "detail": detail}
 
 
+def _budget_warning(prof: Profile) -> str | None:
+    if prof.reasoning.on and prof.gen_cap and prof.gen_cap < prof.reasoning.max_tokens:
+        return (f"[lm] WARNING: reasoning is on but gen_cap={prof.gen_cap} < "
+                f"reasoning.max_tokens={prof.reasoning.max_tokens}; long "
+                f"thinking will be truncated (answers may come back empty)")
+    return None
+
+
 def run(profile: Profile, tier, out: Path) -> None:
     ensure_bin(CLI)
     env = profile.env()
@@ -112,10 +141,18 @@ def run(profile: Profile, tier, out: Path) -> None:
     # unless explicitly allowed. This is a sandboxed eval host; the generated
     # code is scored in-process with a timeout, which is the benchmark's design.
     env["HF_ALLOW_CODE_EVAL"] = "1"
-    benchmarks: dict = {}
+    if prof_warn := _budget_warning(profile):
+        print(prof_warn, file=sys.stderr)
+    # Resume: keep results already in <run>/lm.json (from an earlier, partly
+    # failed run into the same --run-dir) and only run the missing tasks.
+    prev = out / f"{NAME}.json"
+    benchmarks: dict = read_json(prev).get("benchmarks", {}) if prev.exists() else {}
     failures: list[str] = []
     for i, spec in enumerate(tier.lm, 1):
         outdir = out / NAME / spec.task
+        if spec.task in benchmarks:
+            print(f"[lm] ({i}/{len(tier.lm)}) {spec.task}: already done, skipping")
+            continue
         print(f"[lm] ({i}/{len(tier.lm)}) {spec.task} (limit={spec.limit})")
         cmd = [
             str(CLI), "run",
@@ -149,6 +186,7 @@ def run(profile: Profile, tier, out: Path) -> None:
             print(f"[lm]   {spec.task} FAILED: {e}", file=sys.stderr)
             continue
         print(f"[lm]   {spec.task}: {benchmarks[spec.task]['value']:.4f}")
+        write_json(prev, {"engine": NAME, "benchmarks": benchmarks})  # incremental
 
     write_json(out / f"{NAME}.json", {"engine": NAME, "benchmarks": benchmarks})
     if failures and not benchmarks:

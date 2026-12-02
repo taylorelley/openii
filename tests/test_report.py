@@ -1,7 +1,5 @@
 """Scoring and report generation (no API calls)."""
 
-import json
-import math
 
 import pytest
 import yaml
@@ -16,21 +14,51 @@ def test_logit_anchor_maps_to_100():
     assert report.bench_score(0.0) == 0.0
 
 
-def test_logit_scores_half_or_below_as_zero():
-    # Documented behaviour, and the main methodological caveat of logit mode.
-    assert report.bench_score(0.5) == 0.0
-    assert report.bench_score(0.3) == 0.0
-    assert report.bench_score(0.6) > 0.0
+def test_aa_convention_is_floor_half():
+    # floor=0.5 reproduces clip(logit(p)/logit(anchor)): <=50% scores 0
+    assert report.bench_score(0.5, floor=0.5) == 0.0
+    assert report.bench_score(0.3, floor=0.5) == 0.0
+    assert report.bench_score(0.9, floor=0.5) == pytest.approx(
+        100 * report.logit(0.9) / report.logit(0.99))
+
+
+def test_floor_maps_to_zero_and_is_monotonic():
+    assert report.bench_score(0.25, floor=0.25) == 0.0
+    assert report.bench_score(0.2, floor=0.25) == 0.0
+    xs = [report.bench_score(p / 100, floor=0.01) for p in range(1, 100)]
+    assert xs == sorted(xs) and xs[-1] == pytest.approx(100.0)
+
+
+def test_low_floor_avoids_index_collapse():
+    weak = report.bench_score(0.4, floor=0.01)
+    strong = report.bench_score(0.8, floor=0.01)
+    assert weak > 30
+    ii = report.geometric_mean([weak] + [strong] * 5)
+    assert ii > 0.8 * strong  # one weak component no longer zeroes the index
+    old = report.geometric_mean([report.bench_score(0.4, floor=0.5)]
+                                + [report.bench_score(0.8, floor=0.5)] * 5)
+    assert old < 1  # what the AA convention gave
 
 
 def test_linear_mode():
-    assert report.bench_score(0.495, anchor=0.99, mode="linear") == pytest.approx(50.0)
-    assert report.bench_score(1.0, mode="linear") == 100.0
+    assert report.bench_score(0.5, anchor=0.99, mode="linear", floor=0.01) == pytest.approx(50.0)
+    assert report.bench_score(0.25, mode="linear", floor=0.25) == 0.0
+    assert report.bench_score(1.0, mode="linear", floor=0.0) == 100.0
 
 
-def test_unknown_mode_rejected():
+def test_unknown_mode_and_bad_floor_rejected():
     with pytest.raises(ValueError):
         report.bench_score(0.5, mode="sigmoid")
+    with pytest.raises(ValueError):
+        report.bench_score(0.5, anchor=0.9, floor=0.95)
+
+
+def test_floor_for_patterns():
+    cfg = {"score_floor": 0.01, "chance": {"gpqa*": 0.25, "mmlu_*_generative": 0.25}}
+    assert report.floor_for("mmlu_management_generative", cfg) == 0.25
+    assert report.floor_for("gpqa_diamond_cot_n_shot", cfg) == 0.25
+    assert report.floor_for("aime24", cfg) == 0.01
+    assert report.floor_for("aime24", {}) == 0.5  # no config: AA convention
 
 
 def test_geometric_mean():
@@ -50,6 +78,7 @@ def _run_dir(tmp_path, benches: dict[str, dict[str, float]]):
 
 
 def test_compute_and_report(tmp_path):
+    # also covers: chance floors from weights.yaml, Floor column, reasoning line
     rd = _run_dir(tmp_path, {
         "lm": {"aime24": 0.99, "gpqa_diamond_cot_n_shot": 0.99, "bbh_fewshot": 0.99,
                "humaneval": 0.99, "leaderboard_instruction_following": 0.99},
@@ -64,13 +93,16 @@ def test_compute_and_report(tmp_path):
 
     eng = data["indices"]["engineering"]
     assert eng["n_components_total"] == 5
-    md = report.write_report(rd, "m", "smoke", data).read_text()
+    assert data["benchmarks"]["gpqa_diamond_cot_n_shot"]["floor"] == 0.25
+    md = report.write_report(rd, "m", "smoke", data, {"reasoning": "on (qwen)"}).read_text()
     assert "| lm |" in md  # engine column populated
+    assert "**Reasoning:** on (qwen)" in md and "| 25% |" in md
     assert "/5 |" in md and "/4 |" in md  # per-index totals, not a fixed /6
 
 
 def test_industry_weights_renormalise(tmp_path):
     # only two economics components present: 30 * 100 + 25 * 0 over 55
+    # (gpqa at 20% is below its 25% chance floor -> 0)
     rd = _run_dir(tmp_path, {"lm": {
         "mmlu_high_school_macroeconomics_generative": 0.99,
         "mmlu_high_school_microeconomics_generative": 0.99,
@@ -86,10 +118,10 @@ def test_score_mode_from_weights(tmp_path):
     w["score_mode"] = "linear"
     wp = tmp_path / "w.yaml"
     wp.write_text(yaml.safe_dump(w))
-    rd = _run_dir(tmp_path / "run", {"lm": {"humaneval": 0.495}})
+    rd = _run_dir(tmp_path / "run", {"lm": {"humaneval": 0.5}})
     data = report.compute(rd, wp)
     assert data["score_mode"].startswith("linear")
-    assert data["benchmarks"]["humaneval"]["score"] == pytest.approx(50.0)
+    assert data["benchmarks"]["humaneval"]["score"] == pytest.approx(50.0)  # floor 0.01
 
 
 def test_weights_reference_known_benchmarks():

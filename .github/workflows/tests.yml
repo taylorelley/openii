@@ -1,0 +1,22 @@
+name: tests
+
+on:
+  push:
+  pull_request:
+
+permissions:
+  contents: read
+
+jobs:
+  test:
+    runs-on: ubuntu-latest
+    strategy:
+      matrix:
+        python: ["3.12", "3.13"]
+    steps:
+      - uses: actions/checkout@v4
+      - uses: astral-sh/setup-uv@v6
+      - name: Lint
+        run: uv run --no-project --python ${{ matrix.python }} --with ruff ruff check .
+      - name: Unit tests (offline: no endpoint, no docker)
+        run: uv run --no-project --python ${{ matrix.python }} --with pytest --with pyyaml --with datasets pytest -q

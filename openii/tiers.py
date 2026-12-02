@@ -62,7 +62,7 @@ GPQA_METRIC = "exact_match,flexible-extract"
 # 7 subject groups), so group limit=N means up to N samples per subtask.
 
 # Generative-MMLU subjects used for the domain-knowledge component
-# (task name = f"mmlu_{subject}_generative"; limit is the full split size).
+# (task name = f"mmlu_{subject}_generative"; limit = max samples per subject).
 MMLU_GEN_SUBJECTS = [
     ("business_ethics", 150),
     ("management", 150),
@@ -94,7 +94,7 @@ LM_STANDARD = [
     # domain knowledge: generative MMLU subjects (bundled mmlu/generative tasks)
     *[LMSpec(f"mmlu_{s}_generative", n, metric=MMLU_GEN, system=MCQ_SYSTEM)
       for s, n in MMLU_GEN_SUBJECTS],
-    LMSpec("abstention", 24, metric="acc"),
+    LMSpec("abstention", 48, metric="acc"),
 ]
 
 TB_DATASET = "terminal-bench-core==0.1.1"  # pinned for determinism
@@ -126,7 +126,7 @@ TIERS: dict[str, Tier] = {
             LMSpec("longbench_hotpotqa", 10, metric="score"),
             LMSpec("mmlu_management_generative", 20, metric=MMLU_GEN, system=MCQ_SYSTEM),
             LMSpec("mmlu_professional_law_generative", 20, metric=MMLU_GEN, system=MCQ_SYSTEM),
-            LMSpec("abstention", 24, metric="acc"),
+            LMSpec("abstention", 48, metric="acc"),
         ],
         swebench=1,
         swebench_eval=True,
@@ -156,7 +156,7 @@ TIERS: dict[str, Tier] = {
             LMSpec("longbench_2wikimqa", 250, metric="score"),
             *[LMSpec(f"mmlu_{s}_generative", 1000, metric=MMLU_GEN, system=MCQ_SYSTEM)
               for s, _ in MMLU_GEN_SUBJECTS],
-            LMSpec("abstention", 24, metric="acc"),
+            LMSpec("abstention", 48, metric="acc"),
         ],
         swebench=300,
         swebench_eval=True,

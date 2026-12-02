@@ -55,17 +55,76 @@ def test_parse_normalises_percent_scale(tmp_path):
     assert lm._parse_task(out, "longbench_hotpotqa", "score")["value"] == 0.45
 
 
-def test_gen_kwargs():
-    from openii.common import Profile
+def _prof(style="qwen", level="off", gen_cap=4096, **kw):
+    from openii.common import Profile, Reasoning
+    return Profile("n", "n", "http://h/v1/chat/completions", "m", api_key="k",
+                   reasoning=Reasoning(style=style, level=level, **kw), gen_cap=gen_cap)
+
+
+def test_gen_kwargs_reasoning_off():
     from openii.tiers import LMSpec
-    p = Profile("n", "n", "http://h/v1/chat/completions", "m", api_key="k",
-                thinking_disable={"chat_template_kwargs": {"enable_thinking": False}},
-                gen_cap=4096)
+    p = _prof()
     args = lm._gen_kwargs_args(p, LMSpec("aime24", 5, cap_gen=True))
     assert args == ["--gen_kwargs",
                     "chat_template_kwargs={'enable_thinking': False}",
                     "max_gen_toks=4096"]
-    assert "max_gen_toks=4096" not in lm._gen_kwargs_args(p, LMSpec("humaneval", 5))
+    assert lm._gen_kwargs_args(p, LMSpec("humaneval", 5)) == [
+        "--gen_kwargs", "chat_template_kwargs={'enable_thinking': False}"]
+    assert lm._gen_kwargs_args(_prof(style="none", gen_cap=None), LMSpec("humaneval", 5)) == []
+
+
+def test_gen_kwargs_reasoning_on_budget_and_stops():
+    from openii.tiers import LMSpec
+    p = _prof(level="on", gen_cap=None, max_tokens=8000)
+    args = lm._gen_kwargs_args(p, LMSpec("humaneval", 5))
+    # every task gets the reasoning budget, and stop sequences are dropped
+    assert args == ["--gen_kwargs", "chat_template_kwargs={'enable_thinking': True}",
+                    "max_gen_toks=8000", "until=[]"]
+    capped = _prof(level="on", gen_cap=4096, max_tokens=8000)
+    assert lm.max_gen_toks(capped, LMSpec("humaneval", 5)) == 4096
+    assert "gen_cap=4096" in lm._budget_warning(capped)
+    assert lm._budget_warning(p) is None
+
+
+def test_gen_kwargs_openai_effort():
+    from openii.tiers import LMSpec
+    p = _prof(style="openai", level="high", gen_cap=None)
+    assert "reasoning_effort='high'" in lm._gen_kwargs_args(p, LMSpec("x", 1))
+
+
+def test_model_args_think_end_token_and_timeout():
+    off = lm._model_args(_prof(think_end_token="</think>"))
+    assert "think_end_token" not in off and "timeout=300" in off
+    on = lm._model_args(_prof(level="on", think_end_token="</think>"))
+    assert "think_end_token=</think>" in on and "timeout=900" in on
+
+
+class _RC:
+    def __init__(self, rc=0):
+        self.returncode = rc
+
+
+def test_lm_resume_skips_finished_tasks(tmp_path, monkeypatch):
+    from openii.common import write_json
+    from openii.tiers import LMSpec, Tier
+    monkeypatch.setattr(lm, "ensure_bin", lambda p: None)
+    ran = []
+
+    def fake_sh(cmd, cwd, env=None, log=None, timeout=None):
+        task = cmd[cmd.index("--tasks") + 1]
+        ran.append(task)
+        d = tmp_path / "lm" / task / "m"
+        d.mkdir(parents=True)
+        (d / "results_1.json").write_text(json.dumps({"results": {task: {"acc,none": 0.5}}}))
+        return _RC()
+
+    monkeypatch.setattr(lm, "sh", fake_sh)
+    write_json(tmp_path / "lm.json", {"engine": "lm",
+                                       "benchmarks": {"a": {"value": 0.9, "n": 1}}})
+    lm.run(_prof(), Tier("t", lm=[LMSpec("a", 1), LMSpec("b", 1)]), tmp_path)
+    assert ran == ["b"]
+    got = json.loads((tmp_path / "lm.json").read_text())["benchmarks"]
+    assert got["a"]["value"] == 0.9 and got["b"]["value"] == 0.5
 
 
 def test_tau3_missing_reward_stays_aligned():
@@ -110,3 +169,115 @@ def test_terminalbench_ca_injection_idempotent(tmp_path):
     assert body.startswith("#!/bin/bash\n" + terminalbench.CA_MARKER)
     assert body.count(terminalbench.CA_MARKER) == 1
     assert (task / ".openii-ca.pem").read_text() == "PEM"
+
+
+def test_tau3_command_reasoning_only_for_agent(tmp_path):
+    p = _prof(level="on")
+    cmd = tau3._cmd(p, "retail", 2, tmp_path)
+    arg = lambda flag: json.loads(cmd[cmd.index(flag) + 1])  # noqa: E731
+    assert arg("--agent-llm-args") == {
+        "temperature": 0.0, "extra_body": {"chat_template_kwargs": {"enable_thinking": True}}}
+    off = {"temperature": 0.0, "extra_body": {"chat_template_kwargs": {"enable_thinking": False}}}
+    assert arg("--user-llm-args") == off
+    assert arg("--communicate-judge") == {"model": "openai/m", "model_args": off}
+    env = tau3._env(p)
+    assert json.loads(env["TAU2_NL_JUDGE_ARGS"]) == off
+    assert env["OPENAI_API_BASE"] == "http://h/v1"
+
+
+def test_tau3_partial_failure_keeps_other_domains(tmp_path, monkeypatch):
+    from openii.tiers import Tier
+    monkeypatch.setattr(tau3, "ensure_bin", lambda p: None)
+
+    def fake_sh(cmd, cwd, env=None, log=None, timeout=None):
+        dom = cmd[cmd.index("--domain") + 1]
+        if dom == "airline":
+            return _RC(1)
+        save = tmp_path / "tau3" / dom
+        save.mkdir(parents=True)
+        (save / "results.json").write_text(json.dumps({"simulations": [
+            {"task_id": "1", "reward_info": {"reward": 1.0}}]}))
+        return _RC()
+
+    monkeypatch.setattr(tau3, "sh", fake_sh)
+    tier = Tier("t", tau3={"airline": 1, "retail": 1})
+    with pytest.raises(RuntimeError, match="airline"):
+        tau3.run(_prof(), tier, tmp_path)
+    d = json.loads((tmp_path / "tau3.json").read_text())["benchmarks"]["tau3"]
+    assert d["value"] == 1.0 and d["detail"]["domains_missing"] == ["airline"]
+
+    # resume: retail is kept, only airline re-runs
+    calls = []
+    monkeypatch.setattr(tau3, "sh", lambda cmd, *a, **k: calls.append(cmd) or fake_sh(cmd, None))
+    with pytest.raises(RuntimeError):
+        tau3.run(_prof(), tier, tmp_path)
+    assert [c[c.index("--domain") + 1] for c in calls] == ["airline"]
+
+
+def test_swe_helpers(tmp_path):
+    import re
+
+    from openii.runners import swebench as sw
+    rx = sw._filter_regex(["a__b-1", "c__d-2"])
+    assert re.match(rx, "a__b-1") and not re.match(rx, "a__b-10")
+    (tmp_path / "preds.json").write_text(json.dumps({
+        "a__b-1": {"instance_id": "a__b-1", "model_name_or_path": "openai/m",
+                   "model_patch": "diff"},
+        "c__d-2": {"instance_id": "c__d-2", "model_patch": None}}))
+    rows = sw._load_preds(tmp_path, ["a__b-1", "c__d-2", "e__f-3"], "openai/m")
+    assert [r["model_patch"] for r in rows] == ["diff", "", ""]
+    assert sw._parse_resolved("x\nInstances resolved: 7/10\n") == 7
+    assert sw._parse_resolved("nothing") is None
+    import yaml
+    cfg = yaml.safe_load(sw._mswea_config(_prof(level="on"), tmp_path).read_text())
+    assert cfg["agent"] == {"step_limit": sw.STEP_LIMIT}
+    assert cfg["environment"]["environment_class"] == "docker"
+    assert cfg["model"]["model_kwargs"] == {
+        "temperature": 0.0, "extra_body": {"chat_template_kwargs": {"enable_thinking": True}}}
+    none = yaml.safe_load(sw._mswea_config(_prof(style="none"), tmp_path).read_text())
+    assert "extra_body" not in none["model"]["model_kwargs"]
+
+
+def test_swe_agent_only_is_unscored(tmp_path, monkeypatch):
+    from openii.runners import swebench as sw
+    from openii.tiers import Tier
+    monkeypatch.setattr(sw, "ensure_bin", lambda p: None)
+    monkeypatch.setattr(sw, "_bundled_config", lambda: tmp_path / "swebench.yaml")
+    monkeypatch.setattr(sw, "_ids", lambda tier: ["a__b-1"])
+    seen = {}
+
+    def fake_sh(cmd, cwd, env=None, log=None, timeout=None):
+        seen["cmd"] = cmd
+        out = tmp_path / "swe" / "agent"
+        (out / "preds.json").write_text(json.dumps({"a__b-1": {"model_patch": "d"}}))
+        return _RC()
+
+    monkeypatch.setattr(sw, "sh", fake_sh)
+    sw.run(_prof(), Tier("t", swebench=1, swebench_eval=False), tmp_path)
+    d = json.loads((tmp_path / "swe.json").read_text())
+    assert d["benchmarks"] == {} and d["agent_only"]["n_empty_patches"] == 0
+    assert seen["cmd"][1] == "swebench" and "--filter" in seen["cmd"]
+
+
+def test_terminalbench_command_uses_wrapper(tmp_path, monkeypatch):
+    from openii.tiers import Tier
+    tb = terminalbench
+    monkeypatch.setattr(tb, "ensure_bin", lambda p: None)
+    monkeypatch.setattr(tb, "_ensure_dataset", lambda *a: tmp_path)
+    seen = {}
+
+    def fake_sh(cmd, cwd, env=None, log=None, timeout=None):
+        seen.update(cmd=cmd, env=env)
+        (tmp_path / "terminal_bench").mkdir(exist_ok=True)
+        (tmp_path / "terminal_bench" / "results.json").write_text(json.dumps(
+            {"results": [{"trial_name": "t1", "task_id": "hello-world", "is_resolved": True}]}))
+        return _RC()
+
+    monkeypatch.setattr(tb, "sh", fake_sh)
+    tb.run(_prof(level="on"), Tier("t", terminal_bench=["hello-world"]), tmp_path)
+    cmd = seen["cmd"]
+    assert cmd[cmd.index("--agent-import-path") + 1] == "openii.tb_agent:OpenIITerminus2"
+    assert "--agent" not in cmd
+    assert json.loads(seen["env"]["OPENII_EXTRA_BODY"]) == {
+        "chat_template_kwargs": {"enable_thinking": True}}
+    assert str(tb.ROOT) in seen["env"]["PYTHONPATH"]

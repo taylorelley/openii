@@ -3,11 +3,12 @@
 from __future__ import annotations
 
 import argparse
-import json
 import sys
 from pathlib import Path
 
+from . import report as report_mod
 from .common import (
+    REASONING_LEVELS,
     RESULTS_DIR,
     ConfigError,
     Profile,
@@ -15,14 +16,37 @@ from .common import (
     run_dir_for,
     write_json,
 )
-from .tiers import TIERS, get_tier
-from . import report as report_mod
 from .runners import RUNNERS
+from .tiers import TIERS, get_tier
 
 
 def latest_run_dir() -> Path | None:
     runs = [p for p in RESULTS_DIR.glob("*/*/*") if p.is_dir()]
     return max(runs, key=lambda p: p.stat().st_mtime) if runs else None
+
+
+ENGINES = ["lm", "swe", "tau3", "terminal"]
+
+
+def _resume_dir(path: str, prof: Profile, tier_name: str) -> tuple[Path, dict]:
+    """An existing run dir to add to; its profile/tier/reasoning must match."""
+    out = Path(path).expanduser().resolve()
+    cfgp = out / "run_config.json"
+    if not cfgp.exists():
+        raise ConfigError(f"--run-dir {out}: no run_config.json (not an OpenII run dir)")
+    old = read_json(cfgp)
+    want = {"profile": prof.name, "model": prof.model, "tier": tier_name,
+            "reasoning": prof.reasoning.describe()}
+    have = {k: old.get(k) for k in want}
+    if have["reasoning"] is None and not prof.reasoning.on:
+        have["reasoning"] = want["reasoning"]  # pre-reasoning runs were "off"
+    diff = {k: (have[k], want[k]) for k in want if have[k] != want[k]}
+    if diff:
+        raise ConfigError(
+            f"--run-dir {out} was made with different settings "
+            f"(run dir vs now): {diff}"
+        )
+    return out, old
 
 
 def cmd_run(args) -> int:
@@ -31,13 +55,14 @@ def cmd_run(args) -> int:
     if args.profile:
         prof = Profile.load(args.profile)
     elif args.base_url and args.model:
-        prof = Profile.adhoc(args.label or args.model, args.base_url, args.model, args.api_key_env)
+        prof = Profile.adhoc(args.label or args.model, args.base_url, args.model,
+                             args.api_key_env, args.reasoning_style, args.ca_bundle)
     else:
         print("error: give --profile NAME or --base-url/--model/--api-key-env", file=sys.stderr)
         return 2
+    prof.with_reasoning(args.reasoning)
 
-    out = run_dir_for(prof.name, tier.name)
-    engines = ["lm", "swe", "tau3", "terminal"]
+    engines = list(ENGINES)
     if args.only:
         wanted = {e.strip() for e in args.only.split(",") if e.strip()}
         bad = wanted - set(engines)
@@ -46,18 +71,29 @@ def cmd_run(args) -> int:
             return 2
         engines = [e for e in engines if e in wanted]
 
+    if args.run_dir:
+        out, old_cfg = _resume_dir(args.run_dir, prof, tier.name)
+        all_engines = [e for e in ENGINES if e in set(old_cfg.get("engines", [])) | set(engines)]
+        print(f"[openii] resuming in {out} (finished tasks/domains are kept)")
+    else:
+        out = run_dir_for(prof.name, tier.name, prof.reasoning.level)
+        all_engines = engines
+
     cfg = {
         "profile": prof.name,
         "label": prof.label,
         "base_url": prof.base_url,
         "model": prof.model,
         "tier": tier.name,
-        "engines": engines,
+        "reasoning": prof.reasoning.describe(),
+        "reasoning_request_fields": prof.reasoning.extra(),
+        "engines": all_engines,
         "concurrency": prof.concurrency,
         "notes": prof.notes,
     }
     write_json(out / "run_config.json", cfg)
     print(f"[openii] run dir: {out}")
+    print(f"[openii] reasoning: {prof.reasoning.describe()}")
 
     failures: list[str] = []
     for name in engines:
@@ -97,7 +133,7 @@ def cmd_report(args) -> int:
     ii = data["intelligence_index"]
     if ii is not None:
         print(f"[openii] Intelligence Index: {ii}")
-    for k, v in data["indices"].items():
+    for v in data["indices"].values():
         if v["score"] is not None:
             print(f"[openii] {v['label']}: {v['score']}")
     return 0
@@ -105,6 +141,7 @@ def cmd_report(args) -> int:
 
 def cmd_profiles(args) -> int:
     import yaml
+
     from .common import PROFILES_DIR
     for p in sorted(PROFILES_DIR.glob("*.yaml")):
         d = yaml.safe_load(p.read_text())
@@ -124,6 +161,16 @@ def main(argv=None) -> int:
     r.add_argument("--label", help="ad-hoc: display name for the run")
     r.add_argument("--tier", default="standard", choices=sorted(TIERS))
     r.add_argument("--only", help="comma list of engines: lm,swe,tau3,terminal")
+    r.add_argument("--reasoning", choices=REASONING_LEVELS,
+                   help="reasoning level for the model under test (default: "
+                        "the profile's reasoning.default, else off)")
+    r.add_argument("--run-dir",
+                   help="add to an existing run dir instead of starting a new one "
+                        "(re-runs only what is missing; same profile/tier/reasoning)")
+    r.add_argument("--reasoning-style", choices=["qwen", "openai", "none"],
+                   help="ad-hoc: how the endpoint switches reasoning "
+                        "(default: qwen if the model id contains 'qwen', else none)")
+    r.add_argument("--ca-bundle", help="ad-hoc: extra CA certificate (PEM) to trust")
     r.set_defaults(fn=cmd_run)
 
     p = sub.add_parser("report", help="re-score a finished run (no API calls)")

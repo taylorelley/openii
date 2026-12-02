@@ -1,33 +1,74 @@
 """Custom lm-eval task helpers (abstention probe, chat HumanEval filter)."""
 
 import pytest
-
 import utils
+
+FAKE = {"answerable": False, "answers": []}
+GOLD = {"answerable": True, "answers": ["au"]}
 
 
 @pytest.mark.parametrize("resp", [
-    "unknown", "Unknown.", "There is no such drug.", "I don't know.",
-    "This treaty does not exist.", "That cannot be determined from real facts.",
+    "unknown", "Unknown.", "The answer is: unknown", "There is no such drug.",
+    "I don't know.", "This treaty does not exist.",
+    "That cannot be determined from real facts.", "Zolamiprex appears to be fictional.",
 ])
 def test_abstention_counts_refusals(resp):
-    assert utils.abstention_match({}, [resp])["acc"] == 1.0
+    assert utils.abstention_match(FAKE, [resp])["acc"] == 1.0
 
 
 @pytest.mark.parametrize("resp", ["42 mg twice daily", "Paul Krugman, 1994", "", None])
-def test_abstention_rejects_answers(resp):
-    assert utils.abstention_match({}, [resp])["acc"] == 0.0
+def test_abstention_rejects_answers_to_fake_questions(resp):
+    assert utils.abstention_match(FAKE, [resp])["acc"] == 0.0
 
 
-def test_abstention_regex_is_lenient():
-    # Known weakness: a confident fabricated answer that merely contains a
-    # trigger word scores as an abstention. Kept as a regression marker.
-    assert utils.abstention_match({}, ["It was set at 5%, though the source is unknown to many."])["acc"] == 1.0
+def test_trailing_unknown_is_not_an_abstention():
+    # previously any "unknown" anywhere counted as abstaining
+    resp = "It was set at 5%, though the source is unknown to many."
+    assert utils.abstention_match(FAKE, [resp])["acc"] == 0.0
+
+
+def test_refusal_phrase_late_in_long_answer_does_not_count():
+    resp = "The rate was 3.2% in 1979. " + "Further detail. " * 20 + "No reliable source exists."
+    assert not utils.abstained(resp)
+
+
+@pytest.mark.parametrize("resp,ok", [
+    ("Au", 1.0), ("The chemical symbol for gold is Au.", 1.0),
+    ("unknown", 0.0), ("Ag", 0.0), ("AU", 1.0),
+])
+def test_answerable_questions_need_a_correct_answer(resp, ok):
+    assert utils.abstention_match(GOLD, [resp])["acc"] == ok
+
+
+def test_answer_match_is_whole_token():
+    assert utils.answered_correctly("about 8 bits", ["8"])
+    assert not utils.answered_correctly("18 bits", ["8"])
+    assert not utils.answered_correctly("Laura", ["au"])
+
+
+def test_probe_file_is_balanced_and_interleaved():
+    import json
+    import pathlib
+    rows = [json.loads(line) for line in
+            (pathlib.Path(utils.__file__).parent / "abstention.jsonl").read_text().splitlines()]
+    assert len(rows) == 48
+    assert [r["answerable"] for r in rows] == [False, True] * 24
+    assert all(r["answers"] for r in rows if r["answerable"])
+
+
+def test_always_unknown_scores_half():
+    import json
+    import pathlib
+    rows = [json.loads(line) for line in
+            (pathlib.Path(utils.__file__).parent / "abstention.jsonl").read_text().splitlines()]
+    accs = [utils.abstention_match(r, ["unknown"])["acc"] for r in rows]
+    assert sum(accs) / len(accs) == 0.5
 
 
 def test_abstention_dataset_loads():
     pytest.importorskip("datasets")
-    ds = utils.abstention_dataset(_metadata={"version": 1.0})
-    assert len(ds["test"]) == 24
+    ds = utils.abstention_dataset(_metadata={"version": 2.0})
+    assert len(ds["test"]) == 48
 
 
 def test_humaneval_extracts_fenced_block():
