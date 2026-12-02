@@ -20,7 +20,7 @@ bin/report                               # re-score any finished run (free)
 Ad-hoc endpoint (no profile file needed):
 
 ```bash
-bin/run --base-url http://10.0.0.5:8000/v1 --model my-model \
+bin/run --base-url http://10.0.0.5:8000/v1/chat/completions --model my-model \
         --api-key-env MY_KEY --label my-model --tier smoke
 ```
 
@@ -81,5 +81,18 @@ Industry index = weighted mean of its components with AA weights
   fixed SWE-bench id list, fixed Terminal-Bench task list, greedy decoding.
 - The tau2-bench NL-assertion judge honors `TAU2_NL_JUDGE_MODEL` (a local
   patch applied by `setup.sh`) so all judge roles can run on the same endpoint.
+- Logit mode scores any benchmark at or below 50% accuracy as 0, and the
+  Intelligence Index is a geometric mean, so a single weak component (common
+  for AIME, SWE-bench or Terminal-Bench on mid-size models) pulls the index
+  close to 0. Set `score_mode: linear` in `weights.yaml` for a gentler scale.
 - `bin/run --only <engines>` re-runs a subset; `bin/report` recomputes scores
   from existing raw outputs with no API calls.
+
+## Tests
+
+Offline unit tests for scoring, result parsers and CLI (no endpoint, no
+docker):
+
+```bash
+uv run --no-project --with pytest --with pyyaml --with datasets pytest -q
+```

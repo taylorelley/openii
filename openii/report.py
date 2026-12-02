@@ -18,8 +18,17 @@ def logit(p: float) -> float:
     return math.log(p / (1.0 - p))
 
 
-def bench_score(p: float, anchor: float = 0.99) -> float:
-    """AA-style: clip(logit(p)/logit(anchor), 0, 100). 99% -> 100."""
+def bench_score(p: float, anchor: float = 0.99, mode: str = "logit") -> float:
+    """Per-benchmark score on 0-100.
+
+    logit:  clip(logit(p)/logit(anchor), 0, 100). 99% -> 100. NOTE: any
+            accuracy <= 50% maps to 0 (logit(p) <= 0).
+    linear: clip(100 * p / anchor, 0, 100).
+    """
+    if mode == "linear":
+        return max(0.0, min(100.0, 100.0 * p / anchor))
+    if mode != "logit":
+        raise ValueError(f"unknown score_mode {mode!r} (logit | linear)")
     if p <= 0.0:
         return 0.0
     if p >= 1.0:
@@ -50,6 +59,7 @@ def load_benchmarks(run_dir: Path) -> dict[str, dict]:
 def compute(run_dir: Path, weights_path: Path = WEIGHTS_PATH) -> dict:
     cfg = yaml.safe_load(weights_path.read_text())
     anchor = float(cfg.get("logit_anchor", 0.99))
+    mode = str(cfg.get("score_mode", "logit"))
     raw = load_benchmarks(run_dir)
 
     bench: dict[str, dict] = {}
@@ -58,7 +68,7 @@ def compute(run_dir: Path, weights_path: Path = WEIGHTS_PATH) -> dict:
         bench[name] = {
             "raw": e,
             "p": p,
-            "score": round(bench_score(p, anchor), 2),
+            "score": round(bench_score(p, anchor, mode), 2),
         }
 
     def component_score(bnames: list[str]) -> tuple[float | None, list[str]]:
@@ -70,9 +80,10 @@ def compute(run_dir: Path, weights_path: Path = WEIGHTS_PATH) -> dict:
 
     result: dict = {
         "generated_utc": datetime.now(timezone.utc).isoformat(timespec="seconds"),
-        "score_mode": f"logit, anchor={anchor}",
+        "score_mode": f"{mode}, anchor={anchor}",
         "benchmarks": {
-            n: {"accuracy": d["p"], "score": d["score"], "n": d["raw"].get("n")}
+            n: {"accuracy": d["p"], "score": d["score"], "n": d["raw"].get("n"),
+                "engine": d["raw"].get("engine")}
             for n, d in sorted(bench.items())
         },
         "intelligence_index": None,
@@ -91,6 +102,7 @@ def compute(run_dir: Path, weights_path: Path = WEIGHTS_PATH) -> dict:
         round(geometric_mean(ii_scores), 2) if ii_scores else None
     )
     result["intelligence_index_label"] = ii["label"]
+    result["intelligence_index_components"] = f"{len(ii_scores)}/{len(ii['components'])}"
     if ii_missing:
         result["missing"]["intelligence_index"] = sorted(set(ii_missing))
 
@@ -110,6 +122,7 @@ def compute(run_dir: Path, weights_path: Path = WEIGHTS_PATH) -> dict:
                 if scores else None
             ),
             "n_components": len(scores),
+            "n_components_total": len(spec["components"]),
             "weights_source": "AA Capability Indexes (artificialanalysis.ai)",
         }
         if missing:
@@ -133,11 +146,14 @@ def write_report(run_dir: Path, profile_label: str, tier: str, data: dict,
     if config:
         md.append(f"- **Base URL:** `{config.get('base_url')}`  ")
         md.append(f"- **Model ID:** `{config.get('model')}`")
-    md.append(f"- **Scoring:** {data['score_mode']} (99% accuracy = 100 points)")
+    md.append(f"- **Scoring:** {data['score_mode']} (anchor accuracy = 100 points)")
     md.append("")
 
     ii = data["intelligence_index"]
     md.append(f"## Intelligence Index: **{_fmt(ii)}**")
+    if data.get("intelligence_index_components"):
+        md.append("")
+        md.append(f"Components run: {data['intelligence_index_components']}")
     md.append("")
     md.append(f"({data.get('intelligence_index_label', 'Intelligence Index')})")
     md.append("")
@@ -147,7 +163,7 @@ def write_report(run_dir: Path, profile_label: str, tier: str, data: dict,
     md.append("| Index | Score | Components run |")
     md.append("|---|---|---|")
     for key, v in data["indices"].items():
-        md.append(f"| {v['label']} | **{_fmt(v['score'])}** | {v['n_components']}/6 |")
+        md.append(f"| {v['label']} | **{_fmt(v['score'])}** | {v['n_components']}/{v.get('n_components_total', '?')} |")
     md.append("")
 
     md.append("## Benchmark detail")
@@ -170,8 +186,12 @@ def write_report(run_dir: Path, profile_label: str, tier: str, data: dict,
 
     md.append("## Method")
     md.append("")
-    md.append("- Per-benchmark score: `clip(logit(p)/logit(0.99), 0, 100)`; "
-              "low accuracy drags hard by design (AA convention).")
+    if data["score_mode"].startswith("logit"):
+        md.append("- Per-benchmark score: `clip(logit(p)/logit(anchor), 0, 100)`; "
+                  "accuracy at or below 50% scores 0, so one weak component "
+                  "pulls the geometric-mean Intelligence Index towards 0.")
+    else:
+        md.append("- Per-benchmark score: `clip(100 * p / anchor, 0, 100)` (linear).")
     md.append("- Intelligence Index = geometric mean of its components; "
               "industry indexes = weighted mean using AA's published "
               "capability-index weights.")

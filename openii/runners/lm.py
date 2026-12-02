@@ -55,11 +55,14 @@ def _parse_task(outdir: Path, task: str, metric: str) -> dict:
         raise FileNotFoundError(str(outdir))
     data = read_json(files[-1])
     entries = data.get("results", {})
-    entry = None
-    for key, e in entries.items():
-        if key == task or key.startswith(task):
-            entry = e
-            break
+    # Prefer the exact task key; fall back to a prefix match (versioned or
+    # suffixed result keys) only when there is no exact entry.
+    entry = entries.get(task)
+    if entry is None:
+        for key, e in entries.items():
+            if key.startswith(task):
+                entry = e
+                break
     if entry is None:
         raise RuntimeError(f"no results entry for task {task} in {files[-1]}")
     # Group aggregates (e.g. leaderboard_instruction_following) carry no

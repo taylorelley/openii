@@ -71,17 +71,14 @@ class Profile:
             raise ConfigError(
                 f"profile '{name}': api key empty (env {prof.api_key_env} not set?)"
             )
-        if not prof.base_url.endswith("/chat/completions"):
-            raise ConfigError(
-                f"profile '{name}': base_url must be the FULL chat-completions "
-                f"endpoint, got {prof.base_url}"
-            )
+        _check_base_url(prof.base_url, f"profile '{name}'")
         return prof
 
     @classmethod
     def adhoc(
         cls, label: str, base_url: str, model: str, api_key_env: str | None
     ) -> "Profile":
+        _check_base_url(base_url.rstrip("/"), "ad-hoc run")
         key = os.environ.get(api_key_env or "", "")
         if not key:
             raise ConfigError("ad-hoc run: --api-key-env must point at a set env var")
@@ -126,6 +123,14 @@ class Profile:
             if tok:
                 env["HF_TOKEN"] = tok
         return env
+
+
+def _check_base_url(url: str, who: str) -> None:
+    if not url.endswith("/chat/completions"):
+        raise ConfigError(
+            f"{who}: base_url must be the FULL chat-completions endpoint "
+            f"(e.g. http://host:8000/v1/chat/completions), got {url}"
+        )
 
 
 def _merged_ca_bundle(ca_path: str) -> str:

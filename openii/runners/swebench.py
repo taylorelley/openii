@@ -126,9 +126,16 @@ def run(profile: Profile, tier, out: Path) -> None:
         logp = out / NAME / f"{inst_id}.log"
         print(f"[swe] ({i}/{len(ids)}) {inst_id}")
         with open(logp, "ab") as logf:
-            patch = _run_instance(
-                inst_id, by_id[inst_id], profile, workdir, cfg_paths, logf
-            )
+            try:
+                patch = _run_instance(
+                    inst_id, by_id[inst_id], profile, workdir, cfg_paths, logf
+                )
+            except (subprocess.SubprocessError, OSError) as e:
+                # e.g. a transient git fetch failure: score this instance as
+                # unresolved (empty patch) rather than abort the whole engine.
+                logf.write(f"\n[openii] instance setup failed: {e}\n".encode())
+                print(f"[swe]   {inst_id}: FAILED ({e}); recorded as empty patch")
+                patch = ""
         if not patch:
             print(f"[swe]   {inst_id}: empty patch")
         rows.append({
@@ -136,7 +143,8 @@ def run(profile: Profile, tier, out: Path) -> None:
             "model_name_or_path": profile.litellm_model,
             "model_patch": patch,
         })
-    preds.write_text("\n".join(json.dumps(r) for r in rows) + "\n")
+        # write after every instance so a crash keeps the work done so far
+        preds.write_text("\n".join(json.dumps(r) for r in rows) + "\n")
 
     benchmarks: dict = {"swebench": {
         "value": 0.0,
@@ -149,8 +157,13 @@ def run(profile: Profile, tier, out: Path) -> None:
         },
     }}
     if not tier.swebench_eval:
-        write_json(out / f"{NAME}.json", {"engine": NAME, "benchmarks": benchmarks})
-        print("[swe] agent-only mode (no docker eval)")
+        # Unevaluated patches have no resolved rate. Don't emit a scored
+        # benchmark (a 0.0 here would zero the geometric-mean index).
+        write_json(out / f"{NAME}.json", {
+            "engine": NAME, "benchmarks": {},
+            "agent_only": benchmarks["swebench"]["detail"] | {"n": len(ids)},
+        })
+        print("[swe] agent-only mode (no docker eval); not scored")
         return
 
     # ---- docker eval ----

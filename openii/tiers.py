@@ -52,6 +52,10 @@ class Tier:
 
 
 MMLU_GEN = "exact_match"  # metric used by the bundled mmlu_generative tasks
+# gpqa_*_cot_n_shot reports exact_match under two filters (strict-match needs
+# the literal "The answer is" phrase; flexible-extract takes the last "(X)").
+# Name the filter explicitly: the bare default ("acc") is ambiguous and fails.
+GPQA_METRIC = "exact_match,flexible-extract"
 # cap_gen=True: long-generation tasks; the runner clamps them to
 # profile.gen_cap (gates whose API 504s non-streamed responses past ~60s).
 # NOTE: `limit` is applied PER SUBTASK for group tasks (e.g. minerva_math's
@@ -77,11 +81,11 @@ MMLU_GEN_SUBJECTS = [
 ]
 
 LM_STANDARD = [
-    LMSpec("aime24", 25, cap_gen=True, system=MATH_SYSTEM),
-    LMSpec("aime25", 25, cap_gen=True, system=MATH_SYSTEM),
+    LMSpec("aime24", 25, metric="exact_match", cap_gen=True, system=MATH_SYSTEM),
+    LMSpec("aime25", 25, metric="exact_match", cap_gen=True, system=MATH_SYSTEM),
     LMSpec("minerva_math", 500, cap_gen=True, metric="math_verify"),
-    LMSpec("gpqa_diamond_cot_n_shot", 198, cap_gen=True),
-    LMSpec("bbh_fewshot", 300, cap_gen=True),
+    LMSpec("gpqa_diamond_cot_n_shot", 198, metric=GPQA_METRIC, cap_gen=True),
+    LMSpec("bbh_fewshot", 300, metric="exact_match", cap_gen=True),
     LMSpec("humaneval", 164, metric="pass@1"),
     LMSpec("leaderboard_instruction_following", 400, cap_gen=True,
            metric="prompt_level_strict_acc"),
@@ -112,10 +116,10 @@ TIERS: dict[str, Tier] = {
     "smoke": Tier(
         name="smoke",
         lm=[
-            LMSpec("aime24", 5, cap_gen=True, system=MATH_SYSTEM),
+            LMSpec("aime24", 5, metric="exact_match", cap_gen=True, system=MATH_SYSTEM),
             LMSpec("minerva_math", 20, cap_gen=True, metric="math_verify"),
-            LMSpec("gpqa_diamond_cot_n_shot", 10, cap_gen=True),
-            LMSpec("bbh_fewshot", 20, cap_gen=True),
+            LMSpec("gpqa_diamond_cot_n_shot", 10, metric=GPQA_METRIC, cap_gen=True),
+            LMSpec("bbh_fewshot", 20, metric="exact_match", cap_gen=True),
             LMSpec("humaneval", 20, metric="pass@1"),
             LMSpec("leaderboard_instruction_following", 20, cap_gen=True,
                    metric="prompt_level_strict_acc"),
@@ -140,11 +144,11 @@ TIERS: dict[str, Tier] = {
     "full": Tier(
         name="full",
         lm=[
-            LMSpec("aime24", 25, cap_gen=True, system=MATH_SYSTEM),
-            LMSpec("aime25", 25, cap_gen=True, system=MATH_SYSTEM),
+            LMSpec("aime24", 25, metric="exact_match", cap_gen=True, system=MATH_SYSTEM),
+            LMSpec("aime25", 25, metric="exact_match", cap_gen=True, system=MATH_SYSTEM),
             LMSpec("minerva_math", 5000, cap_gen=True, metric="math_verify"),
-            LMSpec("gpqa_diamond_cot_n_shot", 198, cap_gen=True),
-            LMSpec("bbh_fewshot", 300, cap_gen=True),
+            LMSpec("gpqa_diamond_cot_n_shot", 198, metric=GPQA_METRIC, cap_gen=True),
+            LMSpec("bbh_fewshot", 300, metric="exact_match", cap_gen=True),
             LMSpec("humaneval", 164, metric="pass@1"),
             LMSpec("leaderboard_instruction_following", 400, cap_gen=True,
                    metric="prompt_level_strict_acc"),

@@ -99,8 +99,12 @@ def _iter_entries(jf: Path):
         yield d
 
 
-def _parse(out_dir: Path) -> tuple[float, int, list]:
-    """Aggregate TB trial results; return (pass_rate, n, detail rows)."""
+def _parse(out_dir: Path, expected: list[str] | None = None) -> tuple[float, int, list]:
+    """Aggregate TB trial results; return (pass_rate, n, detail rows).
+
+    Tasks in `expected` that produced no result entry (harness crash, docker
+    build failure) are added as failures so they can't inflate the pass rate.
+    """
     seen: dict[str, dict] = {}
     files = sorted(out_dir.glob("**/results.json")) + sorted(out_dir.glob("**/result.json"))
     for jf in files:
@@ -124,6 +128,11 @@ def _parse(out_dir: Path) -> tuple[float, int, list]:
             }
     if not seen:
         raise RuntimeError(f"no terminal-bench result files under {out_dir}")
+    have = {r["task"] for r in seen.values()}
+    for t in expected or []:
+        if t not in have:
+            seen[f"missing:{t}"] = {"task": t, "trial": None, "passed": False,
+                                    "failure_mode": "no_result"}
     rows = sorted(seen.values(), key=lambda r: r["task"])
     passes = sum(1 for r in rows if r["passed"])
     return passes / len(rows), len(rows), rows
@@ -137,11 +146,10 @@ def run(profile: Profile, tier, out: Path) -> None:
     out_dir = out / NAME
     log = out_dir / "run.log"
 
-    if tier.terminal_bench:
-        ddir = _ensure_dataset(CLI, TB_DATASET, env, out_dir / "dataset.log")
-        if profile.ca_bundle:
-            n = _trust_ca_in_containers(ddir, Path(profile.ca_bundle).expanduser())
-            print(f"[terminal] CA preamble applied to {n} test script(s) in {ddir.name}")
+    ddir = _ensure_dataset(CLI, TB_DATASET, env, out_dir / "dataset.log")
+    if profile.ca_bundle:
+        n = _trust_ca_in_containers(ddir, Path(profile.ca_bundle).expanduser())
+        print(f"[terminal] CA preamble applied to {n} test script(s) in {ddir.name}")
 
     cmd = [
         str(CLI), "run",
@@ -161,7 +169,7 @@ def run(profile: Profile, tier, out: Path) -> None:
     if r.returncode != 0:
         # TB returns nonzero if any task failed; keep the partial results.
         print(f"[terminal] run exited rc={r.returncode} — collecting partial results")
-    value, n, results = _parse(out_dir)
+    value, n, results = _parse(out_dir, tier.terminal_bench)
     n_pass = sum(1 for x in results if x["passed"])
     print(f"[terminal] {n_pass}/{n} tasks passed")
     write_json(out / f"{NAME}.json", {

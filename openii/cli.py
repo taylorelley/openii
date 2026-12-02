@@ -15,14 +15,14 @@ from .common import (
     run_dir_for,
     write_json,
 )
-from .tiers import get_tier
+from .tiers import TIERS, get_tier
 from . import report as report_mod
 from .runners import RUNNERS
 
 
 def latest_run_dir() -> Path | None:
-    runs = sorted(RESULTS_DIR.glob("*/*/*"))
-    return runs[-1] if runs else None
+    runs = [p for p in RESULTS_DIR.glob("*/*/*") if p.is_dir()]
+    return max(runs, key=lambda p: p.stat().st_mtime) if runs else None
 
 
 def cmd_run(args) -> int:
@@ -122,7 +122,7 @@ def main(argv=None) -> int:
     r.add_argument("--model", help="ad-hoc: model id at the endpoint")
     r.add_argument("--api-key-env", help="ad-hoc: env var holding the API key")
     r.add_argument("--label", help="ad-hoc: display name for the run")
-    r.add_argument("--tier", default="standard", help="smoke | standard | full")
+    r.add_argument("--tier", default="standard", choices=sorted(TIERS))
     r.add_argument("--only", help="comma list of engines: lm,swe,tau3,terminal")
     r.set_defaults(fn=cmd_run)
 

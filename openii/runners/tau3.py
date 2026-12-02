@@ -24,14 +24,20 @@ def _env(profile: Profile) -> dict:
 
 def _pass1(results: dict) -> tuple[float, int, list]:
     sims = results.get("simulations", [])
-    rewards = [s.get("reward_info", {}).get("reward") for s in sims]
-    rewards = [float(r) for r in rewards if r is not None]
-    if not rewards:
-        raise RuntimeError("tau2 results.json has no simulated rewards")
-    per_task = [
-        {"task": s.get("task_id"), "reward": r, "termination": s.get("termination_reason")}
-        for s, r in zip(sims, rewards)
-    ]
+    if not sims:
+        raise RuntimeError("tau2 results.json has no simulations")
+    # A simulation with no reward (crash, early termination) counts as 0 and
+    # stays paired with its own task id.
+    per_task = []
+    for s in sims:
+        r = (s.get("reward_info") or {}).get("reward")
+        per_task.append({
+            "task": s.get("task_id"),
+            "reward": float(r) if r is not None else 0.0,
+            "reward_missing": r is None,
+            "termination": s.get("termination_reason"),
+        })
+    rewards = [t["reward"] for t in per_task]
     return sum(rewards) / len(rewards), len(rewards), per_task
 
 
