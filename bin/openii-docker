@@ -3,6 +3,8 @@
 #
 #   bin/openii-docker run --profile my-model --tier smoke [--reasoning on]
 #   bin/openii-docker report [results/<profile>/<tier>/<run>]
+#   bin/openii-docker webui [--read-only] [--max-parallel N]
+#                                     # web UI at http://localhost:8765 (OPENII_WEBUI_PORT)
 #   bin/openii-docker profiles | test | shell
 #   bin/openii-docker build          # (re)build the image
 #   bin/openii-docker pull           # fetch the published image (set OPENII_IMAGE)
@@ -50,7 +52,31 @@ for a in "$@"; do
   prev="$a"
 done
 
+# The web UI can start a run for any profile: pass every profile's key vars,
+# and publish its port on the host's loopback only.
+ports=()
+if [ "${1:-}" = webui ]; then
+  for f in profiles/*.yaml; do
+    [ -f "$f" ] || continue
+    for key in api_key_env hf_token_env; do
+      v=$(sed -n "s/^${key}:[[:space:]]*\([A-Za-z_][A-Za-z0-9_]*\).*/\1/p" "$f" | head -1)
+      [ -n "$v" ] && [ -n "${!v:-}" ] && envs+=(-e "$v")
+    done
+  done
+  [ -n "${OPENII_WEBUI_TOKEN:-}" ] && envs+=(-e OPENII_WEBUI_TOKEN)
+  case "${OPENII_WEBUI_BIND:-127.0.0.1}" in
+    127.*|localhost) ;;
+    *) if [ -z "${OPENII_WEBUI_TOKEN:-}" ]; then
+         echo "error: OPENII_WEBUI_BIND=${OPENII_WEBUI_BIND} exposes the web UI (which can" \
+              "start runs) beyond this host; set OPENII_WEBUI_TOKEN too" >&2
+         exit 2
+       fi ;;
+  esac
+  ports+=(-p "${OPENII_WEBUI_BIND:-127.0.0.1}:${OPENII_WEBUI_PORT:-8765}:8765")
+  echo "OpenII web UI: http://localhost:${OPENII_WEBUI_PORT:-8765}/" >&2
+fi
+
 # files written into ./results are handed back to you afterwards
 envs+=(-e "OPENII_HOST_UID=$(id -u)" -e "OPENII_HOST_GID=$(id -g)")
 
-exec docker compose run --rm ${envs[@]+"${envs[@]}"} openii ${args[@]+"${args[@]}"}
+exec docker compose run --rm ${envs[@]+"${envs[@]}"} ${ports[@]+"${ports[@]}"} openii ${args[@]+"${args[@]}"}

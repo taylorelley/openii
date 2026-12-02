@@ -21,6 +21,29 @@ jobs:
       - name: "Unit tests (offline - no endpoint, no docker)"
         run: uv run --no-project --python ${{ matrix.python }} --with pytest --with pyyaml --with datasets pytest -q
 
+  webui:
+    # the built UI is committed (openii/webui/static) so running it needs no
+    # Node; check it type-checks and matches its sources
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+          cache-dependency-path: webui/package-lock.json
+      - name: Install
+        run: npm --prefix webui ci
+      - name: Type-check and build
+        run: npm --prefix webui run build
+      - name: Committed bundle is up to date
+        run: |
+          test -z "$(git status --porcelain -- openii/webui/static)" || {
+            git status --short -- openii/webui/static
+            echo "stale bundle - rebuild with 'npm --prefix webui run build' and commit openii/webui/static"
+            exit 1
+          }
+
   docker-config:
     runs-on: ubuntu-latest
     steps:
@@ -29,7 +52,7 @@ jobs:
         run: docker compose config -q
       - name: Shell scripts parse
         run: |
-          bash -n bin/run bin/report bin/setup.sh bin/openii-docker docker/entrypoint.sh
+          bash -n bin/run bin/report bin/webui bin/setup.sh bin/openii-docker docker/entrypoint.sh
           sh -n docker/dind-entrypoint.sh
 
   docker-selftest:

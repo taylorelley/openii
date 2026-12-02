@@ -26,6 +26,7 @@ bin/run --profile my-model --tier standard    # the quoted number
 bin/run --profile my-model --tier standard --reasoning on   # same, thinking enabled
 bin/report                                    # re-score the newest run (no API calls)
 bin/compare results/.../runA results/.../runB # side by side, with significance
+bin/webui                                     # optional web UI: http://localhost:8765
 ```
 
 Ad-hoc endpoint (no profile file needed):
@@ -66,6 +67,66 @@ larger than 1.96 times the combined standard error; with many rows, about
 one in 20 is flagged by chance. It warns when the runs used different tiers
 or sample sizes.
 
+## Web UI (optional)
+
+```bash
+bin/webui                         # http://localhost:8765 (127.0.0.1 only)
+bin/webui --read-only             # browse and compare only; no launching
+bin/openii-docker webui          # same, in Docker (port published on 127.0.0.1)
+```
+
+A browser front end over `results/`, in the spirit of the Artificial Analysis
+leaderboards:
+
+- **Leaderboard:** Intelligence Index and the six capability indexes, ranked,
+  with 95% confidence intervals; filter by tier and reasoning level, latest
+  run per model or every run.
+- **Analysis:** intelligence against output tokens, total tokens, latency or
+  wall time (which setups give the most capability per token); a
+  model-by-benchmark heatmap; each model setup's index over time, to catch
+  regressions.
+- **Compare:** up to six runs against a baseline, with the same
+  significance test as `bin/compare`, a capability radar and per-benchmark
+  differences.
+- **Run detail:** every benchmark with its interval and chance floor,
+  response health, tokens and latency per engine, engine logs and `report.md`.
+- **New run and Monitor:** start runs (profile or ad-hoc endpoint, tier,
+  reasoning level, engines, resume an unfinished run) and watch them: progress
+  per engine, the step that is running, live token counts and a live log.
+  Runs started with `bin/run` show up too (every run now writes
+  `status.json` with a heartbeat). Runs execute one at a time and the rest
+  queue (`--max-parallel N` to change); cancelling stops the running engine
+  and keeps what has finished, so the run can be resumed.
+
+Every run is re-scored with the current `weights.yaml` when shown, so old and
+new runs are comparable.
+
+How it works and what it trusts:
+
+- The server is the Python standard library (no extra packages). The page is
+  a React app prebuilt into `openii/webui/static`, so no Node is needed to
+  run it. Sources are in `webui/`; after changing them, rebuild with
+  `npm --prefix webui ci && npm --prefix webui run build` and commit the
+  output (CI checks it is up to date). `npm --prefix webui run dev` serves a
+  hot-reloading copy that talks to a running `bin/webui`.
+- Design tokens live at the top of `webui/src/index.css`. The UI uses
+  Instrument Serif headings, Inter for the interface,
+  JetBrains Mono for figures (all SIL OFL, bundled so the UI works offline),
+  one blue highlight, light and dark themes.
+- A launched run is `python -m openii.cli run ...` with validated arguments,
+  never a shell. API keys stay in environment variables: profiles name the
+  variable, the page only shows whether it is set, and an ad-hoc run takes a
+  variable name, not a key. Set the variables before starting the UI.
+- The UI can start runs that execute model-written code, so it listens on
+  127.0.0.1 by default. To serve it to others, use `--host 0.0.0.0 --token
+  SECRET` (or `OPENII_WEBUI_TOKEN`; open `http://host:8765/?token=SECRET`
+  once) and consider `--read-only`. Without a token it accepts only loopback
+  `Host` headers, and every write needs a custom header, which blocks
+  cross-site requests from other pages in the same browser.
+- Job records and console logs are kept in `results/.webui/jobs/`.
+  `--results DIR` points the UI (and the runs it starts) at another results
+  directory.
+
 ## Running in Docker (Docker-in-Docker)
 
 Everything can run in containers: an `openii` image with all engines
@@ -83,6 +144,7 @@ bin/openii-docker report                                  # re-score newest run
 bin/openii-docker compare results/A results/B             # compare two runs
 bin/openii-docker prefetch --tier standard                # download datasets ahead
 bin/openii-docker selftest                                # check the whole setup
+bin/openii-docker webui                                   # web UI on http://localhost:8765
 bin/openii-docker down -v                                 # stop daemon, drop its images
 ```
 
@@ -327,7 +389,8 @@ uv run --no-project --with pytest --with pyyaml --with datasets pytest -q
 server; those tests skip unless the engines are installed (after
 `bin/setup.sh`, or inside the image via `bin/openii-docker selftest`).
 
-Lint: `uvx ruff check .`. CI (`.github/workflows/tests.yml`) runs lint and
+Lint: `uvx ruff check .`. Web UI type-check and build: `npm --prefix webui ci && npm
+--prefix webui run build`. CI (`.github/workflows/tests.yml`) runs lint and
 tests on Python 3.12 and 3.13, validates the Docker files, and builds the
 image and runs the self-test. `.github/workflows/publish.yml` publishes the
 image to GitHub Container Registry on pushes to `main` and version tags.

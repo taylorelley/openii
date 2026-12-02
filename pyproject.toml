@@ -18,7 +18,7 @@ build-backend = "setuptools.build_meta"
 include = ["openii*"]
 
 [tool.setuptools.package-data]
-openii = ["tasks/*.json", "tasks/lm/*"]
+openii = ["tasks/*.json", "tasks/lm/*", "webui/static/*", "webui/static/assets/*"]
 
 [tool.pytest.ini_options]
 testpaths = ["tests"]

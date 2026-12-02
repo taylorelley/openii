@@ -2,6 +2,7 @@
 # OpenII container entrypoint.
 #   run ... | report ... | profiles   openii CLI (same as bin/run, bin/report)
 #   test [pytest args]                offline unit + integration tests
+#   webui [args]                      web UI on :8765 (publish the port; see bin/openii-docker)
 #   selftest                          tests + Docker plumbing + isolation checks
 #   shell                             interactive bash
 #   anything else                     executed as-is
@@ -74,6 +75,13 @@ case "${1:-}" in
     run_cmd .venv/bin/python -m openii.cli "$@" ;;
   report|profiles)
     run_cmd .venv/bin/python -m openii.cli "$@" ;;
+  webui)
+    # Listens on all interfaces inside the container; bin/openii-docker
+    # publishes it on the host's loopback only, hence --no-token is safe
+    # there. Pass --token (or set OPENII_WEBUI_TOKEN) when publishing wider.
+    shift
+    wait_for_docker
+    run_cmd .venv/bin/python -m openii.webui --host 0.0.0.0 --port 8765 --no-token "$@" ;;
   compare)
     shift
     run_cmd .venv/bin/python -m openii.compare "$@" ;;

@@ -64,7 +64,7 @@ def load_benchmarks(run_dir: Path) -> dict[str, dict]:
     """Merge all <engine>.json files into {benchmark: {value, n, detail}}."""
     out: dict[str, dict] = {}
     for jf in sorted(run_dir.glob("*.json")):
-        if jf.name in ("run_config.json", "index.json"):
+        if jf.name in ("run_config.json", "index.json", "status.json", "usage.json"):
             continue
         d = read_json(jf)
         for name, entry in d.get("benchmarks", {}).items():

@@ -1,0 +1,284 @@
+"""Runs started from the web UI: a small queue of `openii.cli run`
+subprocesses, each with a console log, persisted under results/.webui/jobs/.
+
+Jobs only ever run the openii CLI with validated arguments; nothing from the
+browser reaches a shell.
+"""
+
+from __future__ import annotations
+
+import os
+import re
+import signal
+import subprocess
+import sys
+import threading
+import time
+import uuid
+from datetime import datetime, timezone
+from pathlib import Path
+
+from ..common import REASONING_LEVELS, ROOT, ConfigError, Profile, read_json, write_json
+from ..tiers import TIERS
+from . import data
+
+ENGINES = ["lm", "swe", "tau3", "terminal"]
+_ENV_NAME = re.compile(r"^[A-Za-z_][A-Za-z0-9_]{0,127}$")
+_RUN_DIR_LINE = re.compile(r"^\[openii\] run dir: (.+)$")
+_RESUME_LINE = re.compile(r"^\[openii\] resuming in (.+?) \(")
+ACTIVE = ("queued", "running", "cancelling")
+
+
+def _now() -> str:
+    return datetime.now(timezone.utc).isoformat(timespec="seconds")
+
+
+class JobError(ValueError):
+    pass
+
+
+def build_argv(req: dict, results_root: Path, profiles: list[str]) -> tuple[list[str], dict]:
+    """Validate a launch request and turn it into `openii.cli run` arguments.
+    Returns (argv after `run`, a cleaned copy of the request)."""
+    clean: dict = {}
+    args: list[str] = []
+    tier = req.get("tier", "smoke")
+    if tier not in TIERS:
+        raise JobError(f"unknown tier {tier!r}")
+    clean["tier"] = tier
+
+    mode = req.get("mode", "profile")
+    if mode == "profile":
+        name = req.get("profile")
+        if name not in profiles:
+            raise JobError(f"unknown profile {name!r}")
+        try:
+            Profile.load(name)  # fails early on a missing API key env var
+        except ConfigError as e:
+            raise JobError(str(e)) from None
+        args += ["--profile", name]
+        clean |= {"mode": "profile", "profile": name}
+    elif mode == "adhoc":
+        base_url = str(req.get("base_url") or "").strip()
+        model = str(req.get("model") or "").strip()
+        key_env = str(req.get("api_key_env") or "").strip()
+        label = str(req.get("label") or "").strip() or model
+        if not re.match(r"^https?://", base_url):
+            raise JobError("base URL must start with http:// or https://")
+        if not model or len(model) > 200:
+            raise JobError("model id is required")
+        if not _ENV_NAME.match(key_env):
+            raise JobError("API key env var must be a variable name, e.g. MY_MODEL_API_KEY")
+        if not os.environ.get(key_env):
+            raise JobError(f"env var {key_env} is not set where the web UI runs")
+        args += ["--base-url", base_url, "--model", model, "--api-key-env", key_env,
+                 "--label", label[:120]]
+        style = req.get("reasoning_style")
+        if style:
+            if style not in ("qwen", "openai", "none"):
+                raise JobError(f"unknown reasoning style {style!r}")
+            args += ["--reasoning-style", style]
+        clean |= {"mode": "adhoc", "base_url": base_url, "model": model,
+                  "api_key_env": key_env, "label": label[:120], "reasoning_style": style}
+    else:
+        raise JobError(f"unknown mode {mode!r}")
+    args += ["--tier", tier]
+
+    lvl = req.get("reasoning")
+    if lvl:
+        if lvl not in REASONING_LEVELS:
+            raise JobError(f"unknown reasoning level {lvl!r}")
+        args += ["--reasoning", lvl]
+        clean["reasoning"] = lvl
+
+    only = req.get("only") or []
+    if only:
+        if not isinstance(only, list) or set(only) - set(ENGINES):
+            raise JobError(f"engines must be a subset of {ENGINES}")
+        only = [e for e in ENGINES if e in only]
+        if len(only) < len(ENGINES):
+            args += ["--only", ",".join(only)]
+        clean["only"] = only
+
+    if req.get("run_dir"):
+        try:
+            rd = data.resolve_run(results_root, str(req["run_dir"]))
+        except data.NotFound as e:
+            raise JobError(str(e)) from None
+        args += ["--run-dir", str(rd)]
+        clean["run_dir"] = data.run_id(results_root, rd)
+
+    scale = req.get("timeout_scale")
+    if scale not in (None, "", 1, 1.0):
+        try:
+            scale = float(scale)
+        except (TypeError, ValueError):
+            raise JobError("timeout scale must be a number") from None
+        if not 0.1 <= scale <= 50:
+            raise JobError("timeout scale must be between 0.1 and 50")
+        args += ["--timeout-scale", f"{scale:g}"]
+        clean["timeout_scale"] = scale
+    for flag in ("offline", "no_meter"):
+        if req.get(flag):
+            args.append("--" + flag.replace("_", "-"))
+            clean[flag] = True
+    return args, clean
+
+
+class JobManager:
+    def __init__(self, results_root: Path, max_parallel: int = 1,
+                 python: str = sys.executable, cancel_grace: float = 30.0):
+        self.root = results_root
+        self.dir = results_root / ".webui" / "jobs"
+        self.dir.mkdir(parents=True, exist_ok=True)
+        self.max_parallel = max(1, max_parallel)
+        self.python = python
+        self.cancel_grace = cancel_grace
+        self._lock = threading.RLock()
+        self._jobs: dict[str, dict] = {}
+        self._procs: dict[str, subprocess.Popen] = {}
+        self._load()
+
+    # -- persistence -----------------------------------------------------------
+
+    def _load(self) -> None:
+        for f in self.dir.glob("*.json"):
+            try:
+                j = read_json(f)
+            except (OSError, ValueError):
+                continue
+            if j.get("state") in ACTIVE:
+                # the server restarted: a running CLI may still be going (it
+                # runs in its own session); its run's status.json says so
+                j["state"] = "detached" if j.get("state") != "queued" else "cancelled"
+                j["note"] = "web UI restarted while this job was active"
+                write_json(f, j)
+            self._jobs[j["id"]] = j
+
+    def _save(self, j: dict) -> None:
+        write_json(self.dir / f"{j['id']}.json", j)
+
+    def log_path(self, job_id: str) -> Path:
+        return self.dir / f"{job_id}.log"
+
+    # -- public ------------------------------------------------------------------
+
+    def list(self) -> list[dict]:
+        with self._lock:
+            jobs = [dict(j) for j in self._jobs.values()]
+        jobs.sort(key=lambda j: j["created_utc"], reverse=True)
+        return jobs
+
+    def get(self, job_id: str) -> dict:
+        with self._lock:
+            if job_id not in self._jobs:
+                raise data.NotFound(f"no such job: {job_id}")
+            return dict(self._jobs[job_id])
+
+    def submit(self, req: dict, profiles: list[str]) -> dict:
+        args, clean = build_argv(req, self.root, profiles)
+        job_id = time.strftime("%Y%m%d-%H%M%S") + "-" + uuid.uuid4().hex[:6]
+        j = {"id": job_id, "state": "queued", "request": clean,
+             "argv": ["openii", "run", *args], "created_utc": _now(),
+             "started_utc": None, "finished_utc": None, "returncode": None,
+             "run_id": clean.get("run_dir"), "pid": None}
+        with self._lock:
+            self._jobs[job_id] = j
+            self._save(j)
+            self._schedule()
+            return dict(self._jobs[job_id])
+
+    def cancel(self, job_id: str) -> dict:
+        with self._lock:
+            j = self._jobs.get(job_id)
+            if j is None:
+                raise data.NotFound(f"no such job: {job_id}")
+            if j["state"] == "queued":
+                j.update(state="cancelled", finished_utc=_now())
+                self._save(j)
+            elif j["state"] == "running":
+                j["state"] = "cancelling"
+                self._save(j)
+                proc = self._procs.get(job_id)
+                if proc:
+                    threading.Thread(target=self._stop, args=(proc,), daemon=True).start()
+            return dict(j)
+
+    def shutdown(self) -> None:
+        """Server stopping: leave running CLIs alone (they finish on their own
+        and their run dirs keep status.json up to date)."""
+
+    # -- internals ---------------------------------------------------------------
+
+    def _schedule(self) -> None:
+        running = sum(1 for j in self._jobs.values() if j["state"] in ("running", "cancelling"))
+        for j in sorted(self._jobs.values(), key=lambda j: j["created_utc"]):
+            if running >= self.max_parallel:
+                break
+            if j["state"] == "queued":
+                self._start(j)
+                running += 1
+
+    def _start(self, j: dict) -> None:
+        cmd = [self.python, "-u", "-m", "openii.cli", *j["argv"][1:]]
+        env = os.environ.copy()
+        env["PYTHONUNBUFFERED"] = "1"
+        env["OPENII_RESULTS_DIR"] = str(self.root.resolve())
+        log = open(self.log_path(j["id"]), "ab")
+        try:
+            proc = subprocess.Popen(cmd, cwd=ROOT, env=env, stdout=subprocess.PIPE,
+                                    stderr=subprocess.STDOUT, stdin=subprocess.DEVNULL,
+                                    start_new_session=True)
+        except OSError as e:
+            log.write(f"[webui] could not start: {e}\n".encode())
+            log.close()
+            j.update(state="failed", finished_utc=_now(), error=str(e))
+            self._save(j)
+            return
+        self._procs[j["id"]] = proc
+        j.update(state="running", started_utc=_now(), pid=proc.pid)
+        self._save(j)
+        threading.Thread(target=self._pump, args=(j["id"], proc, log), daemon=True).start()
+
+    def _pump(self, job_id: str, proc: subprocess.Popen, log) -> None:
+        with log:
+            for raw in iter(proc.stdout.readline, b""):
+                log.write(raw)
+                log.flush()
+                line = raw.decode("utf-8", errors="replace").rstrip("\n")
+                m = _RUN_DIR_LINE.match(line) or _RESUME_LINE.match(line)
+                if m:
+                    try:
+                        rid = data.run_id(self.root, Path(m.group(1).strip()))
+                    except ValueError:
+                        rid = None
+                    with self._lock:
+                        self._jobs[job_id]["run_id"] = rid
+                        self._save(self._jobs[job_id])
+            rc = proc.wait()
+        with self._lock:
+            j = self._jobs[job_id]
+            self._procs.pop(job_id, None)
+            if j["state"] == "cancelling":
+                state = "cancelled"
+            else:
+                # rc 1 = finished with engine warnings; the report still exists
+                state = "done" if rc == 0 else ("done_with_errors" if rc == 1 else "failed")
+            j.update(state=state, returncode=rc, finished_utc=_now())
+            self._save(j)
+            self._schedule()
+
+    def _stop(self, proc: subprocess.Popen) -> None:
+        """SIGINT first: the CLI kills the engine it is running (its own
+        process group), writes usage and status, then exits."""
+        for sig, wait in ((signal.SIGINT, self.cancel_grace), (signal.SIGTERM, 10),
+                          (signal.SIGKILL, 5)):
+            try:
+                os.killpg(proc.pid, sig)
+            except ProcessLookupError:
+                return
+            try:
+                proc.wait(timeout=wait)
+                return
+            except subprocess.TimeoutExpired:
+                continue

@@ -1,0 +1,8 @@
+#!/usr/bin/env bash
+# Web UI for running, monitoring and comparing evaluations:
+#   bin/webui [--port 8765] [--read-only] [--max-parallel N] [--token T]
+# Listens on 127.0.0.1 by default. See README "Web UI".
+set -euo pipefail
+ROOT="$(cd "$(dirname "$(readlink -f "$0")")/.." && pwd)"
+PY="$ROOT/.venv/bin/python"; [ -x "$PY" ] || PY=python3
+cd "$ROOT" && exec "$PY" -m openii.webui "$@"

@@ -13,7 +13,8 @@ import yaml
 
 ROOT = Path(__file__).resolve().parent.parent  # repo root
 PROFILES_DIR = ROOT / "profiles"
-RESULTS_DIR = ROOT / "results"
+# OPENII_RESULTS_DIR: set by the web UI for runs it starts with --results
+RESULTS_DIR = Path(os.environ.get("OPENII_RESULTS_DIR") or ROOT / "results").resolve()
 TASKS_DIR = ROOT / "openii" / "tasks"
 
 
@@ -344,8 +345,12 @@ def run_dir_for(profile: str, tier: str, reasoning: str = "off",
 
 
 def write_json(path: Path, obj) -> None:
+    """Write atomically (temp file + rename), so a reader polling the run
+    dir (the web UI) never sees a half-written file."""
     path.parent.mkdir(parents=True, exist_ok=True)
-    path.write_text(json.dumps(obj, indent=2) + "\n")
+    tmp = path.with_name(f".{path.name}.{os.getpid()}.tmp")
+    tmp.write_text(json.dumps(obj, indent=2) + "\n")
+    os.replace(tmp, path)
 
 
 def read_json(path: Path):

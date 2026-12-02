@@ -3,8 +3,11 @@
 from __future__ import annotations
 
 import argparse
+import os
 import sys
+import threading
 import time
+from datetime import datetime, timezone
 from pathlib import Path
 
 from . import report as report_mod
@@ -28,6 +31,51 @@ def latest_run_dir() -> Path | None:
 
 
 ENGINES = ["lm", "swe", "tau3", "terminal"]
+
+HEARTBEAT_SECONDS = 15
+
+
+def _now() -> str:
+    return datetime.now(timezone.utc).isoformat(timespec="seconds")
+
+
+class RunStatus:
+    """<run>/status.json: state, current engine, live token counts and a
+    heartbeat, so the web UI (or anyone) can monitor a run in progress, even
+    one started from the command line."""
+
+    def __init__(self, out: Path, engines: list[str], meter=None):
+        self.path = out / "status.json"
+        self.meter = meter
+        self.d = {"state": "running", "engines": engines, "engine": None,
+                  "engines_done": [], "engines_failed": {}, "pid": os.getpid(),
+                  "started_utc": _now(), "finished_utc": None}
+        self._stop = threading.Event()
+        self._lock = threading.Lock()
+
+    def write(self, **kw) -> None:
+        with self._lock:
+            self.d.update(kw)
+            self.d["updated_utc"] = _now()
+            if self.meter is not None:
+                self.d["usage"] = self.meter.summary()
+            try:
+                write_json(self.path, self.d)
+            except OSError:
+                pass  # monitoring must never break a run
+
+    def start(self) -> RunStatus:
+        self.write()
+
+        def beat():
+            while not self._stop.wait(HEARTBEAT_SECONDS):
+                self.write()
+        threading.Thread(target=beat, daemon=True).start()
+        return self
+
+    def finish(self, state: str) -> None:
+        self._stop.set()
+        self.write(state=state, engine=None, finished_utc=_now())
 
 
 def _resume_dir(path: str, prof: Profile, tier_name: str) -> tuple[Path, dict]:
@@ -112,21 +160,29 @@ def cmd_run(args) -> int:
 
     failures: list[str] = []
     wall: dict[str, float] = {}
+    status = RunStatus(out, engines, meter).start()
+    final_state = "cancelled"
     try:
         for name in engines:
             runner = RUNNERS[name]
             print(f"\n[openii] === {name} ===")
+            status.write(engine=name)
             t0 = time.monotonic()
             try:
                 runner.run(prof.via(meter.url(name)) if meter else prof, tier, out)
+                status.d["engines_done"].append(name)
             except Exception as e:  # keep going; report marks what's missing
                 failures.append(f"{name}: {e}")
+                status.d["engines_failed"][name] = str(e)
                 print(f"[openii] {name} FAILED: {e}", file=sys.stderr)
             wall[name] = time.monotonic() - t0
+        final_state = "done_with_errors" if failures else "done"
     finally:
         if meter:
             meter.save(out, wall)
             meter.stop()
+        status.meter = None
+        status.finish(final_state)
 
     data = report_mod.compute(out)
     rp = report_mod.write_report(out, prof.label, tier.name, data, cfg)

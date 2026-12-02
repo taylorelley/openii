@@ -1,0 +1,194 @@
+@import "tailwindcss";
+
+/* Fonts: bundled (SIL OFL) so the UI works offline
+   and under its CSP. Latin and Latin Extended only. */
+/* instrument-serif-latin-ext-400-normal */
+@font-face {
+  font-family: 'Instrument Serif';
+  font-style: normal;
+  font-display: swap;
+  font-weight: 400;
+  src: url(../node_modules/@fontsource/instrument-serif/files/instrument-serif-latin-ext-400-normal.woff2) format('woff2');
+  unicode-range: U+0100-02BA,U+02BD-02C5,U+02C7-02CC,U+02CE-02D7,U+02DD-02FF,U+0304,U+0308,U+0329,U+1D00-1DBF,U+1E00-1E9F,U+1EF2-1EFF,U+2020,U+20A0-20AB,U+20AD-20C0,U+2113,U+2C60-2C7F,U+A720-A7FF;
+}
+/* instrument-serif-latin-400-normal */
+@font-face {
+  font-family: 'Instrument Serif';
+  font-style: normal;
+  font-display: swap;
+  font-weight: 400;
+  src: url(../node_modules/@fontsource/instrument-serif/files/instrument-serif-latin-400-normal.woff2) format('woff2');
+  unicode-range: U+0000-00FF,U+0131,U+0152-0153,U+02BB-02BC,U+02C6,U+02DA,U+02DC,U+0304,U+0308,U+0329,U+2000-206F,U+20AC,U+2122,U+2191,U+2193,U+2212,U+2215,U+FEFF,U+FFFD;
+}
+/* instrument-serif-latin-ext-400-italic */
+@font-face {
+  font-family: 'Instrument Serif';
+  font-style: italic;
+  font-display: swap;
+  font-weight: 400;
+  src: url(../node_modules/@fontsource/instrument-serif/files/instrument-serif-latin-ext-400-italic.woff2) format('woff2');
+  unicode-range: U+0100-02BA,U+02BD-02C5,U+02C7-02CC,U+02CE-02D7,U+02DD-02FF,U+0304,U+0308,U+0329,U+1D00-1DBF,U+1E00-1E9F,U+1EF2-1EFF,U+2020,U+20A0-20AB,U+20AD-20C0,U+2113,U+2C60-2C7F,U+A720-A7FF;
+}
+/* instrument-serif-latin-400-italic */
+@font-face {
+  font-family: 'Instrument Serif';
+  font-style: italic;
+  font-display: swap;
+  font-weight: 400;
+  src: url(../node_modules/@fontsource/instrument-serif/files/instrument-serif-latin-400-italic.woff2) format('woff2');
+  unicode-range: U+0000-00FF,U+0131,U+0152-0153,U+02BB-02BC,U+02C6,U+02DA,U+02DC,U+0304,U+0308,U+0329,U+2000-206F,U+20AC,U+2122,U+2191,U+2193,U+2212,U+2215,U+FEFF,U+FFFD;
+}
+/* inter-latin-ext-wght-normal */
+@font-face {
+  font-family: 'Inter Variable';
+  font-style: normal;
+  font-display: swap;
+  font-weight: 100 900;
+  src: url(../node_modules/@fontsource-variable/inter/files/inter-latin-ext-wght-normal.woff2) format('woff2-variations');
+  unicode-range: U+0100-02BA,U+02BD-02C5,U+02C7-02CC,U+02CE-02D7,U+02DD-02FF,U+0304,U+0308,U+0329,U+1D00-1DBF,U+1E00-1E9F,U+1EF2-1EFF,U+2020,U+20A0-20AB,U+20AD-20C0,U+2113,U+2C60-2C7F,U+A720-A7FF;
+}
+/* inter-latin-wght-normal */
+@font-face {
+  font-family: 'Inter Variable';
+  font-style: normal;
+  font-display: swap;
+  font-weight: 100 900;
+  src: url(../node_modules/@fontsource-variable/inter/files/inter-latin-wght-normal.woff2) format('woff2-variations');
+  unicode-range: U+0000-00FF,U+0131,U+0152-0153,U+02BB-02BC,U+02C6,U+02DA,U+02DC,U+0304,U+0308,U+0329,U+2000-206F,U+20AC,U+2122,U+2191,U+2193,U+2212,U+2215,U+FEFF,U+FFFD;
+}
+/* jetbrains-mono-latin-ext-wght-normal */
+@font-face {
+  font-family: 'JetBrains Mono Variable';
+  font-style: normal;
+  font-display: swap;
+  font-weight: 100 800;
+  src: url(../node_modules/@fontsource-variable/jetbrains-mono/files/jetbrains-mono-latin-ext-wght-normal.woff2) format('woff2-variations');
+  unicode-range: U+0100-02BA,U+02BD-02C5,U+02C7-02CC,U+02CE-02D7,U+02DD-02FF,U+0304,U+0308,U+0329,U+1D00-1DBF,U+1E00-1E9F,U+1EF2-1EFF,U+2020,U+20A0-20AB,U+20AD-20C0,U+2113,U+2C60-2C7F,U+A720-A7FF;
+}
+/* jetbrains-mono-latin-wght-normal */
+@font-face {
+  font-family: 'JetBrains Mono Variable';
+  font-style: normal;
+  font-display: swap;
+  font-weight: 100 800;
+  src: url(../node_modules/@fontsource-variable/jetbrains-mono/files/jetbrains-mono-latin-wght-normal.woff2) format('woff2-variations');
+  unicode-range: U+0000-00FF,U+0131,U+0152-0153,U+02BB-02BC,U+02C6,U+02DA,U+02DC,U+0304,U+0308,U+0329,U+2000-206F,U+20AC,U+2122,U+2191,U+2193,U+2212,U+2215,U+FEFF,U+FFFD;
+}
+
+/* Design tokens: a calm white / ink / grey
+   frame, one blue highlight, colour spent on charts. Borders, not shadows;
+   pills for navigation, segmented controls and buttons; radius-md (12px)
+   panels, radius-lg (20px) feature cards, radius-sm (6px) badges and bar
+   tops. --warn is used for run-state badges only. */
+:root {
+  color-scheme: light;
+  --bg: #FFFFFF; --surface: #FFFFFF; --surface-2: #F6F7F9; --surface-3: #EEF1F5;
+  --line: #E3E6EB; --line-strong: #D3D8E0;
+  --ink: #0F141B; --ink-2: #5A6473; --ink-3: #5A6473;
+  --accent: #1F5FE0; --accent-strong: #1748B0; --accent-ink: #FFFFFF; --accent-soft: #E8F0FE;
+  --navy: #0B1F44; --on-navy: #FFFFFF; --navy-label: #A3C0FF; --navy-body: #C9D6EE;
+  --bar: #9AA4B2; --grid: #EEF1F5; --axis: #E3E6EB;
+  --good: #14804A; --good-soft: #E6F4EC; --bad: #C4320A; --bad-soft: #FCEBE5;
+  --warn: #8A5A00; --warn-soft: #FDF3DC;
+  --s1: #1F5FE0; --s2: #E2733A; --s3: #0F141B; --s4: #2BA37A; --s5: #8A63D2; --s6: #9AA4B2; --s7: #9AA4B2; --s8: #9AA4B2;
+  --pop: 0 8px 24px rgba(15, 20, 27, 0.10);
+}
+@media (prefers-color-scheme: dark) {
+  :root:where(:not([data-theme="light"])) {
+    color-scheme: dark;
+    --bg: #0E1116; --surface: #0E1116; --surface-2: #161A21; --surface-3: #1D222B;
+    --line: #2A303A; --line-strong: #39404C;
+    --ink: #F2F4F7; --ink-2: #9AA4B2; --ink-3: #9AA4B2;
+    --accent: #6E9DFF; --accent-strong: #A3C0FF; --accent-ink: #0E1116; --accent-soft: #16264A;
+    --navy: #0B1F44; --on-navy: #FFFFFF; --navy-label: #A3C0FF; --navy-body: #C9D6EE;
+    --bar: #5A6473; --grid: #1D222B; --axis: #2A303A;
+    --good: #4CC38A; --good-soft: #10291D; --bad: #FF7A52; --bad-soft: #33170E;
+    --warn: #F2B33D; --warn-soft: #2A2110;
+    --s1: #6E9DFF; --s2: #F0955F; --s3: #D5DAE1; --s4: #4CC38A; --s5: #A98BE8; --s6: #5A6473; --s7: #5A6473; --s8: #5A6473;
+    --pop: 0 8px 24px rgba(0, 0, 0, 0.5);
+  }
+}
+:root[data-theme="dark"] {
+  color-scheme: dark;
+  --bg: #0E1116; --surface: #0E1116; --surface-2: #161A21; --surface-3: #1D222B;
+  --line: #2A303A; --line-strong: #39404C;
+  --ink: #F2F4F7; --ink-2: #9AA4B2; --ink-3: #9AA4B2;
+  --accent: #6E9DFF; --accent-strong: #A3C0FF; --accent-ink: #0E1116; --accent-soft: #16264A;
+  --navy: #0B1F44; --on-navy: #FFFFFF; --navy-label: #A3C0FF; --navy-body: #C9D6EE;
+  --bar: #5A6473; --grid: #1D222B; --axis: #2A303A;
+  --good: #4CC38A; --good-soft: #10291D; --bad: #FF7A52; --bad-soft: #33170E;
+  --warn: #F2B33D; --warn-soft: #2A2110;
+  --s1: #6E9DFF; --s2: #F0955F; --s3: #D5DAE1; --s4: #4CC38A; --s5: #A98BE8; --s6: #5A6473; --s7: #5A6473; --s8: #5A6473;
+  --pop: 0 8px 24px rgba(0, 0, 0, 0.5);
+}
+
+@theme inline {
+  --color-bg: var(--bg);
+  --color-surface: var(--surface);
+  --color-surface-2: var(--surface-2);
+  --color-surface-3: var(--surface-3);
+  --color-line: var(--line);
+  --color-line-strong: var(--line-strong);
+  --color-ink: var(--ink);
+  --color-ink-2: var(--ink-2);
+  --color-ink-3: var(--ink-3);
+  --color-accent: var(--accent);
+  --color-accent-strong: var(--accent-strong);
+  --color-accent-ink: var(--accent-ink);
+  --color-accent-soft: var(--accent-soft);
+  --color-navy: var(--navy);
+  --color-on-navy: var(--on-navy);
+  --color-good: var(--good);
+  --color-good-soft: var(--good-soft);
+  --color-warn: var(--warn);
+  --color-warn-soft: var(--warn-soft);
+  --color-bad: var(--bad);
+  --color-bad-soft: var(--bad-soft);
+  --color-bar: var(--bar);
+  --font-sans: "Inter Variable", system-ui, -apple-system, sans-serif;
+  --font-serif: "Instrument Serif", "Newsreader", Georgia, serif;
+  --font-mono: "JetBrains Mono Variable", ui-monospace, monospace;
+  --shadow-float: var(--pop);
+}
+
+html, body { background: var(--bg); color: var(--ink); }
+body { font-family: var(--font-sans); -webkit-font-smoothing: antialiased; font-size: 14px; }
+
+/* Type roles */
+.serif { font-family: var(--font-serif); font-weight: 400; }
+.label { font-size: 12px; line-height: 16px; font-weight: 600; letter-spacing: 0.06em; text-transform: uppercase; }
+.fig { font-family: var(--font-mono); font-weight: 500; font-variant-numeric: tabular-nums; }
+.tnum { font-variant-numeric: tabular-nums; }
+::selection { background: var(--accent-soft); }
+:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
+
+@media (prefers-reduced-motion: no-preference) {
+  .page-enter { animation: page-in 200ms cubic-bezier(0.16, 1, 0.3, 1); }
+  @keyframes page-in { from { opacity: 0; transform: translateY(4px); } to { opacity: 1; transform: none; } }
+  .skeleton { animation: skel 1.4s ease-in-out infinite; }
+  @keyframes skel { 0%, 100% { opacity: 1; } 50% { opacity: 0.55; } }
+  @keyframes pulse-dot { 0%, 100% { opacity: 1; } 50% { opacity: 0.35; } }
+  .pulse-dot { animation: pulse-dot 1.4s ease-in-out infinite; }
+}
+.skeleton { background: var(--surface-2); border-radius: 12px; }
+
+/* recharts: recessive chrome, mono figures */
+.recharts-cartesian-grid line { stroke: var(--grid); }
+.recharts-cartesian-axis-line, .recharts-cartesian-axis-tick-line { stroke: var(--axis); }
+.recharts-text { fill: var(--ink-2); font-size: 11.5px; }
+.recharts-cartesian-axis-tick-value { font-family: var(--font-mono); font-size: 11px; }
+.recharts-polar-grid-angle line, .recharts-polar-grid-concentric path { stroke: var(--line); }
+.recharts-surface:focus, .recharts-wrapper:focus, .recharts-sector:focus { outline: none; }
+
+.scroll-thin::-webkit-scrollbar { width: 8px; height: 8px; }
+.scroll-thin::-webkit-scrollbar-thumb { background: var(--line-strong); border-radius: 8px; }
+
+/* rendered report.md */
+.prose-report h1 { font-family: var(--font-serif); font-size: 30px; line-height: 36px; margin: 0.5rem 0 0.75rem; }
+.prose-report h2 { font-size: 16px; font-weight: 600; margin: 1.5rem 0 0.5rem; }
+.prose-report p, .prose-report ul { margin: 0.5rem 0; color: var(--ink-2); }
+.prose-report ul { list-style: disc; padding-left: 1.25rem; }
+.prose-report code { font-family: var(--font-mono); font-size: 0.85em; background: var(--surface-2); padding: 0.1em 0.3em; border-radius: 6px; }
+.prose-report table { width: 100%; border-collapse: collapse; margin: 0.5rem 0 1rem; font-size: 12.5px; display: block; overflow-x: auto; }
+.prose-report th, .prose-report td { border-bottom: 1px solid var(--line); padding: 0.4rem 0.6rem; text-align: left; white-space: nowrap; }
+.prose-report th { color: var(--ink-2); font-weight: 500; }
