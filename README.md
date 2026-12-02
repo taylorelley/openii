@@ -7,6 +7,10 @@ plus six industry capability indexes (Finance & Accounting, Strategy & Ops,
 Legal, Healthcare & Medical, Engineering, Economics) using AA's published
 component weightings with local, reproducible substitute benchmarks.
 
+![OpenII web UI leaderboard comparing six example models on intelligence, output tokens and latency, with per-industry capability indexes](docs/images/webui-leaderboard.png)
+
+<sub>The optional web UI (`bin/webui`), shown with example data.</sub>
+
 > **Run it on a disposable host.** HumanEval executes model-written code
 > (that is how the benchmark scores). SWE-bench agents and Terminal-Bench
 > tasks run inside Docker containers. In the Docker setup below, the
