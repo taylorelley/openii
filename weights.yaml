@@ -1,0 +1,91 @@
+# Scoring definition.
+#
+# Source for industry weights: AA "Capability Indexes",
+# https://artificialanalysis.ai/methodology/capability-indexes (fetched 2026-11-30).
+# AA's proprietary component benchmarks are substituted with local equivalents;
+# the `aa_component` field records the AA component being proxied.
+#
+# Math:
+#   per-benchmark score  = clip(logit(p) / logit(0.99), 0, 100)   # 99% -> 100
+#   component score      = mean of its benchmark scores
+#   Intelligence Index   = geometric mean of its components
+#   industry index       = weighted mean of its components (AA weights,
+#                          re-normalized over components actually run)
+
+score_mode: logit          # logit | linear
+logit_anchor: 0.99         # accuracy that maps to score 100
+
+intelligence_index:
+  label: Intelligence Index (AA-style)
+  combine: geometric_mean
+  components:
+    - name: math
+      aa_component: "HLE-Diamond / math & expert knowledge"
+      benchmarks: [aime24, aime25, minerva_math]
+    - name: expert_knowledge
+      aa_component: "AA-Omniscience (expert knowledge)"
+      benchmarks: [gpqa_diamond_cot_n_shot]
+    - name: reasoning
+      aa_component: "HLE-Diamond (reasoning)"
+      benchmarks: [bbh_fewshot]
+    - name: coding
+      aa_component: "FrontierCode-AA (coding)"
+      benchmarks: [humaneval]
+    - name: instruction_following
+      aa_component: "IFEval"
+      benchmarks: [leaderboard_instruction_following]
+    - name: agentic_coding
+      aa_component: "Terminal-Bench 4.1 / FrontierCode-AA"
+      benchmarks: [swebench]
+
+indices:
+  finance_accounting:
+    label: Finance & Accounting
+    components:
+      - {name: agentic_knowledge_work, aa_component: "AA-Briefcase v1.1", weight: 30, benchmarks: [tau3]}
+      - {name: business_knowledge, aa_component: "AA-Omniscience (business knowledge)", weight: 25, benchmarks: [mmlu_business_ethics_generative, mmlu_management_generative, mmlu_marketing_generative, mmlu_professional_accounting_generative]}
+      - {name: reasoning, aa_component: "HLE-Diamond", weight: 15, benchmarks: [gpqa_diamond_cot_n_shot]}
+      - {name: non_hallucination, aa_component: "AA-Omniscience (non-hallucination)", weight: 15, benchmarks: [abstention]}
+      - {name: agentic_tool_use, aa_component: "AutomationBench-AA", weight: 10, benchmarks: [terminal_bench]}
+      - {name: long_context, aa_component: "GDP.pdf (long context)", weight: 5, benchmarks: [longbench_hotpotqa, longbench_2wikimqa]}
+  strategy_ops:
+    label: Strategy & Ops
+    components:
+      - {name: agentic_tool_use, aa_component: "AutomationBench-AA", weight: 35, benchmarks: [terminal_bench]}
+      - {name: agentic_knowledge_work, aa_component: "AA-Briefcase v1.1", weight: 30, benchmarks: [tau3]}
+      - {name: business_knowledge, aa_component: "AA-Omniscience (business knowledge)", weight: 25, benchmarks: [mmlu_business_ethics_generative, mmlu_management_generative, mmlu_marketing_generative, mmlu_professional_accounting_generative]}
+      - {name: long_context, aa_component: "GDP.pdf (long context)", weight: 5, benchmarks: [longbench_hotpotqa, longbench_2wikimqa]}
+      - {name: non_hallucination, aa_component: "AA-Omniscience (non-hallucination)", weight: 5, benchmarks: [abstention]}
+  legal:
+    label: Legal
+    components:
+      - {name: legal_knowledge, aa_component: "AA-Omniscience (legal knowledge)", weight: 30, benchmarks: [mmlu_professional_law_generative, mmlu_international_law_generative]}
+      - {name: agentic_knowledge_work, aa_component: "AA-Briefcase v1.1", weight: 25, benchmarks: [tau3]}
+      - {name: reasoning, aa_component: "HLE-Diamond", weight: 15, benchmarks: [gpqa_diamond_cot_n_shot]}
+      - {name: non_hallucination, aa_component: "AA-Omniscience (non-hallucination)", weight: 15, benchmarks: [abstention]}
+      - {name: long_context, aa_component: "GDP.pdf (long context)", weight: 10, benchmarks: [longbench_hotpotqa, longbench_2wikimqa]}
+      - {name: agentic_tool_use, aa_component: "AutomationBench-AA", weight: 5, benchmarks: [terminal_bench]}
+  healthcare_medical:
+    label: Healthcare & Medical
+    components:
+      - {name: medical_knowledge, aa_component: "AA-Omniscience (medical knowledge)", weight: 25, benchmarks: [mmlu_clinical_knowledge_generative, mmlu_nutrition_generative, mmlu_professional_medicine_generative]}
+      - {name: agentic_knowledge_work, aa_component: "AA-Briefcase v1.1", weight: 25, benchmarks: [tau3]}
+      - {name: long_context, aa_component: "MLCR-AA (medical long-context reasoning)", weight: 15, benchmarks: [longbench_hotpotqa, longbench_2wikimqa]}
+      - {name: agentic_tool_use, aa_component: "AutomationBench-AA", weight: 15, benchmarks: [terminal_bench]}
+      - {name: non_hallucination, aa_component: "AA-Omniscience (non-hallucination)", weight: 10, benchmarks: [abstention]}
+      - {name: reasoning, aa_component: "HLE-Diamond", weight: 10, benchmarks: [gpqa_diamond_cot_n_shot]}
+  engineering:
+    label: Engineering
+    components:
+      - {name: engineering_knowledge, aa_component: "AA-Omniscience (engineering knowledge)", weight: 30, benchmarks: [mmlu_electrical_engineering_generative, mmlu_college_computer_science_generative, mmlu_high_school_computer_science_generative]}
+      - {name: science_research, aa_component: "Science CritPt v2 (Hard Subset)", weight: 20, benchmarks: [bbh_fewshot]}
+      - {name: reasoning, aa_component: "HLE-Diamond", weight: 20, benchmarks: [gpqa_diamond_cot_n_shot]}
+      - {name: agentic_coding, aa_component: "Terminal-Bench 4.1 / FrontierCode-AA", weight: 15, benchmarks: [swebench]}
+      - {name: agentic_knowledge_work, aa_component: "AA-Briefcase v1.1", weight: 15, benchmarks: [tau3]}
+  economics:
+    label: Economics
+    components:
+      - {name: economics_knowledge, aa_component: "AA-Omniscience (economics knowledge)", weight: 30, benchmarks: [mmlu_high_school_macroeconomics_generative, mmlu_high_school_microeconomics_generative]}
+      - {name: agentic_knowledge_work, aa_component: "AA-Briefcase v1.1", weight: 30, benchmarks: [tau3]}
+      - {name: reasoning, aa_component: "HLE-Diamond", weight: 25, benchmarks: [gpqa_diamond_cot_n_shot]}
+      - {name: long_context, aa_component: "GDP.pdf (long context)", weight: 15, benchmarks: [longbench_hotpotqa, longbench_2wikimqa]}

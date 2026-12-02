@@ -1,0 +1,5 @@
+#!/usr/bin/env bash
+# Re-score a finished run with no API calls: bin/report [run_dir]
+set -euo pipefail
+ROOT="$(cd "$(dirname "$(readlink -f "$0")")/.." && pwd)"
+exec "$ROOT/.venv/bin/python" -m openii.cli report "$@"

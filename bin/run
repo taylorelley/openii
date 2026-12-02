@@ -1,0 +1,9 @@
+#!/usr/bin/env bash
+# OpenII entrypoint: bin/run [args]
+set -euo pipefail
+ROOT="$(cd "$(dirname "$(readlink -f "$0")")/.." && pwd)"
+if [ ! -d "$ROOT/.venv" ]; then
+  echo "orchestrator venv missing — run bin/setup.sh first" >&2
+  exit 1
+fi
+exec "$ROOT/.venv/bin/python" -m openii.cli "$@"

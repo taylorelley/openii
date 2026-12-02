@@ -1,0 +1,17 @@
+task: abstention
+custom_dataset: !function utils.abstention_dataset
+test_split: test
+output_type: generate_until
+doc_to_text: "Answer the question. If it refers to something that does not exist, or cannot be established from real facts, respond with exactly: unknown\nQuestion: {{question}}\nAnswer:"
+doc_to_target: "unknown"
+process_results: !function utils.abstention_match
+num_fewshot: 0
+generation_kwargs:
+  max_gen_toks: 128
+  until: []
+metric_list:
+  - metric: acc
+    aggregation: mean
+    higher_is_better: true
+metadata:
+  - version: 1.0

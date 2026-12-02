@@ -1,0 +1,27 @@
+# Example profile — copy to profiles/<your-model>.yaml and fill in.
+#
+# bin/run --profile your-model --tier smoke
+name: example
+label: "example model"
+# FULL chat-completions endpoint (not the API root):
+base_url: http://10.0.0.5:8000/v1/chat/completions
+model: my-model
+# Either an env var holding the bearer token (preferred):
+api_key_env: MY_MODEL_API_KEY
+# ...or inline (avoid committing secrets — keep such profiles out of git):
+# api_key: sk-...
+# For MITM-inspected networks, point at the inspecting CA:
+# ca_bundle: /usr/local/share/ca-certificates/your-ca.crt
+# For qwen3-style thinking models served by vLLM, disable thinking so
+# responses carry content:
+thinking_disable:
+  chat_template_kwargs:
+    enable_thinking: false
+concurrency: 4
+# If your endpoint 504s non-streamed responses after ~60s (common behind
+# reverse proxies), set this to clamp long-generation tasks, e.g. 4096:
+# gen_cap: 4096
+# GPQA (gated on the HF Hub) needs a token from an account that accepted the
+# GPQA license — put the token in this env var:
+# hf_token_env: HF_TOKEN
+notes: ""
