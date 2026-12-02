@@ -34,11 +34,12 @@ pin_git_repo() { # $1 dir $2 url $3 commit
 
 echo "==> lm-evaluation-harness @ $HARNESS_COMMIT"
 pin_git_repo vendor/lm-evaluation-harness "$HARNESS_REPO" "$HARNESS_COMMIT"
-# extras: hf (hub datasets), api (local-chat-completions), math (minerva
-# math_verify), ifeval (leaderboard_instruction_following), longbench
-# (longbench_hotpotqa/2wikimqa scorers).
+# extras: api (local-chat-completions), math (minerva math_verify), ifeval
+# (leaderboard_instruction_following), longbench (longbench_hotpotqa/2wikimqa
+# scorers). No `hf` extra: OpenII only calls models over an API (chat
+# completions use no local tokenizer), and `hf` pulls torch + CUDA (~5 GB).
 (cd vendor/lm-evaluation-harness && uv venv --allow-existing --python "$PY" .venv \
-  && uv pip install -q -e ".[hf,api,math,ifeval,longbench]")
+  && uv pip install -q -e ".[api,math,ifeval,longbench]")
 
 echo "==> tau2-bench @ $TAU2_COMMIT"
 pin_git_repo vendor/tau2-bench "$TAU2_REPO" "$TAU2_COMMIT"

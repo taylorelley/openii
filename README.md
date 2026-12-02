@@ -37,6 +37,58 @@ Ad-hoc runs also take `--reasoning-style qwen|openai|none` and `--ca-bundle`.
 Reports land in `results/<profile>/<tier>/<timestamp>_reasoning-<level>/`:
 `report.md` (human), `index.json` (machine).
 
+## Running in Docker (Docker-in-Docker)
+
+Everything can run in containers: an `openii` image with all engines
+pre-installed, plus a private Docker-in-Docker daemon for the SWE-bench and
+Terminal-Bench containers. The host needs only Docker with Compose v2.24 or
+later, and must allow privileged containers (Docker-in-Docker requires it).
+
+```bash
+bin/openii-docker build                                   # once; runs setup.sh in the image
+cp profiles/example.yaml profiles/my-model.yaml            # edit it
+export MY_MODEL_API_KEY=sk-...
+bin/openii-docker run --profile my-model --tier smoke     # results in ./results
+bin/openii-docker run --profile my-model --tier smoke --reasoning on
+bin/openii-docker report                                  # re-score newest run
+bin/openii-docker test                                    # offline unit tests
+bin/openii-docker down -v                                 # stop daemon, drop its images
+```
+
+- `bin/openii-docker` wraps `docker compose run`. It passes through the env
+  vars named by the profile's `api_key_env` and `hf_token_env` (or ad-hoc
+  `--api-key-env`), so keys never go into a file. A git-ignored `.env` file
+  next to `docker-compose.yml` also works.
+- `./profiles` is mounted read-only and `./results` read-write. The daemon's
+  images and the dataset caches live in named volumes, so later runs skip
+  the downloads. SWE-bench images are large: allow tens of GB for the
+  `dind-data` volume.
+- Corporate TLS inspection: put the CA certificate(s) as `*.crt` in
+  `docker/certs/` **before building**. They are trusted when the image is
+  built, inside the OpenII container, by the Docker-in-Docker daemon (image
+  pulls), and in Terminal-Bench task containers. Inside the container they
+  replace the profile's `ca_bundle` path, which is a host path.
+  `HTTP_PROXY`, `HTTPS_PROXY` and `NO_PROXY` from your shell are passed to
+  the build and to both containers (`*.crt` files there are git-ignored).
+- If the proxy only listens on the host (e.g. `127.0.0.1:3128`), build with
+  `OPENII_BUILD_NETWORK=host bin/openii-docker build`. The build needs
+  GitHub and PyPI only (no OS package mirror). At run time the containers
+  must reach the proxy by an address other than `127.0.0.1`.
+- The image is about 2.6 GB. It is built in two stages (engines are
+  provisioned in the full Python image, then copied into the slim one without
+  git or uv); packages shared by the four engine environments are stored
+  once (hard links); git metadata, tau2's published leaderboard results
+  and tau2's non-English language packs are dropped (tau2's English pack is
+  kept: every run loads it). The lm-eval environment omits the `hf` extra: OpenII only
+  calls models over an API, and that extra pulls PyTorch with CUDA (about
+  5 GB). Host installs via `bin/setup.sh` skip it too.
+- Files in `./results` are written by root inside the container, so they are
+  owned by root on the host.
+- Why the shared results mount: Terminal-Bench bind-mounts log directories
+  from the run folder into its task containers, and the daemon resolves those
+  paths on its own filesystem. `docker-compose.yml` therefore mounts
+  `./results` at the same path in both containers.
+
 ## Model profiles
 
 `profiles/<name>.yaml` holds everything a model needs. Only

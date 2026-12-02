@@ -3,7 +3,9 @@ name = "openii"
 version = "0.2.0"
 description = "OpenII (Open Intelligence Index): repeatable model evaluation suite (AA-style indexes)"
 requires-python = ">=3.10"
-dependencies = ["pyyaml", "requests", "rich", "datasets"]
+# runtime: only pyyaml. `datasets` is used by openii/provision.py, which
+# setup.sh runs with the swe-bench venv, and by one optional test.
+dependencies = ["pyyaml"]
 
 [project.optional-dependencies]
 test = ["pytest", "ruff"]

@@ -2,6 +2,7 @@
 
 import os
 import time
+from pathlib import Path
 
 import pytest
 
@@ -193,3 +194,42 @@ def test_run_dir_must_be_a_run(tmp_path, monkeypatch):
 def test_reasoning_level_unsupported_by_style_is_usage_error(monkeypatch):
     monkeypatch.setenv("MY_MODEL_API_KEY", "k")
     assert cli.main(["run", "--profile", "example", "--reasoning", "high"]) == 2
+
+
+def test_container_ca_bundle_overrides_profile_path(monkeypatch, tmp_path):
+    monkeypatch.setenv("MY_MODEL_API_KEY", "k")
+    monkeypatch.setenv("OPENII_CA_BUNDLE", "/tmp/openii-ca.pem")
+    assert Profile.load("example").ca_bundle == "/tmp/openii-ca.pem"
+    monkeypatch.setenv("K", "x")
+    p = Profile.adhoc("m", "http://h/v1/chat/completions", "m", "K", ca_bundle="/host/ca.crt")
+    assert p.ca_bundle == "/tmp/openii-ca.pem"
+
+
+def test_bin_run_passes_run_subcommand():
+    # `bin/run --profile x` must reach `openii.cli run --profile x`
+    text = (common.ROOT / "bin" / "run").read_text()
+    assert 'openii.cli run "$@"' in text
+
+
+def test_merged_ca_bundle_keeps_current_trust_store(tmp_path, monkeypatch):
+    base = tmp_path / "trust.pem"
+    base.write_text("BASE-AND-DIND-CA\n")
+    custom = tmp_path / "corp.crt"
+    custom.write_text("CORP-CA\n")
+    monkeypatch.setenv("SSL_CERT_FILE", str(base))
+    monkeypatch.setattr(common, "ROOT", tmp_path)
+    merged = Path(common._merged_ca_bundle(str(custom))).read_text()
+    assert merged == "BASE-AND-DIND-CA\nCORP-CA\n"
+
+
+def test_ci_and_compose_yaml_parse():
+    """A YAML syntax error in a workflow silently disables CI (0 jobs run)."""
+    import yaml
+    files = sorted((common.ROOT / ".github" / "workflows").glob("*.yml"))
+    files.append(common.ROOT / "docker-compose.yml")
+    assert len(files) >= 2
+    for f in files:
+        d = yaml.safe_load(f.read_text())
+        assert isinstance(d, dict), f
+    wf = yaml.safe_load((common.ROOT / ".github/workflows/tests.yml").read_text())
+    assert set(wf["jobs"]) >= {"test", "docker-config"}

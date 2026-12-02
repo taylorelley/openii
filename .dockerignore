@@ -1,0 +1,10 @@
+.git
+.venv
+vendor
+results
+.cache
+**/__pycache__
+**/*.pyc
+.env
+profiles/*.yaml
+!profiles/example.yaml

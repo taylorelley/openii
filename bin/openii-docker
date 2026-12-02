@@ -1,0 +1,51 @@
+#!/usr/bin/env bash
+# Run OpenII in Docker (with its own Docker-in-Docker daemon).
+#
+#   bin/openii-docker run --profile my-model --tier smoke [--reasoning on]
+#   bin/openii-docker report [results/<profile>/<tier>/<run>]
+#   bin/openii-docker profiles | test | shell
+#   bin/openii-docker build          # (re)build the image
+#   bin/openii-docker down           # stop the daemon (add -v to drop its images)
+#
+# Env vars named by the profile's api_key_env / hf_token_env (or ad-hoc
+# --api-key-env) are passed through from your shell automatically.
+set -euo pipefail
+ROOT="$(cd "$(dirname "$(readlink -f "$0")")/.." && pwd)"
+cd "$ROOT"
+mkdir -p results
+
+case "${1:-}" in
+  build) shift; exec docker compose build "$@" ;;
+  down)  shift; exec docker compose down "$@" ;;
+esac
+
+# Map run-dir paths given relative to the repo into the container.
+args=()
+for a in "$@"; do
+  case "$a" in
+    results/*|./results/*) args+=("/opt/openii/${a#./}") ;;
+    "$ROOT"/results/*)      args+=("/opt/openii/${a#"$ROOT"/}") ;;
+    *)                      args+=("$a") ;;
+  esac
+done
+
+# Pass through the env vars that hold keys/tokens.
+envs=()
+add_env() { [ -n "$1" ] && envs+=(-e "$1"); return 0; }
+prev=""
+for a in "$@"; do
+  case "$prev" in
+    --profile)
+      f="profiles/$a.yaml"
+      if [ -f "$f" ]; then
+        for key in api_key_env hf_token_env; do
+          v=$(sed -n "s/^${key}:[[:space:]]*\([A-Za-z_][A-Za-z0-9_]*\).*/\1/p" "$f" | head -1)
+          add_env "$v"
+        done
+      fi ;;
+    --api-key-env) add_env "$a" ;;
+  esac
+  prev="$a"
+done
+
+exec docker compose run --rm ${envs[@]+"${envs[@]}"} openii ${args[@]+"${args[@]}"}

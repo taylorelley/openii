@@ -157,7 +157,9 @@ class Profile:
             model=d["model"],
             api_key=d.get("api_key", ""),
             api_key_env=d.get("api_key_env"),
-            ca_bundle=d.get("ca_bundle"),
+            # OPENII_CA_BUNDLE (set by the container entrypoint) wins: the
+            # profile's path is usually a host path
+            ca_bundle=os.environ.get("OPENII_CA_BUNDLE") or d.get("ca_bundle"),
             reasoning=Reasoning.from_profile(d),
             concurrency=int(d.get("concurrency", 4)),
             gen_cap=int(d["gen_cap"]) if d.get("gen_cap") else None,
@@ -196,7 +198,7 @@ class Profile:
             model=model,
             api_key=key,
             api_key_env=api_key_env,
-            ca_bundle=ca_bundle,
+            ca_bundle=os.environ.get("OPENII_CA_BUNDLE") or ca_bundle,
             reasoning=Reasoning(style=style, level="medium" if style == "openai" else "off"),
             concurrency=4,
             gen_cap=4096,
@@ -266,11 +268,17 @@ def _merged_ca_bundle(ca_path: str) -> str:
     from pathlib import Path
 
     parts: list[bytes] = []
-    try:
-        import certifi
-        parts.append(Path(certifi.where()).read_bytes())
-    except Exception:
-        pass  # no certifi: fall back to the custom CA only (old behavior)
+    # Start from the trust store already in force (the container entrypoint
+    # sets one that includes the Docker-in-Docker CA), else certifi.
+    base = os.environ.get("SSL_CERT_FILE") or os.environ.get("REQUESTS_CA_BUNDLE")
+    if base and Path(base).is_file():
+        parts.append(Path(base).read_bytes())
+    else:
+        try:
+            import certifi
+            parts.append(Path(certifi.where()).read_bytes())
+        except Exception:
+            pass  # no certifi: fall back to the custom CA only
     parts.append(Path(ca_path).read_bytes())
     digest = hashlib.sha256(b"".join(parts)).hexdigest()[:16]
     cache = ROOT / ".cache" / f"ca-{digest}.pem"

@@ -1,0 +1,83 @@
+# OpenII in Docker, with its own Docker-in-Docker daemon.
+#
+#   bin/openii-docker run --profile my-model --tier smoke
+#
+# or directly:
+#   docker compose run --rm -e MY_MODEL_API_KEY openii run --profile my-model --tier smoke
+#
+# Results land in ./results on the host. `docker compose down -v` stops the
+# daemon and deletes its image store (SWE-bench images are large).
+name: openii
+
+x-proxy: &proxy
+  HTTP_PROXY: ${HTTP_PROXY:-}
+  HTTPS_PROXY: ${HTTPS_PROXY:-}
+  http_proxy: ${HTTP_PROXY:-}
+  https_proxy: ${HTTPS_PROXY:-}
+  # the OpenII container must reach the daemon directly, never via a proxy
+  NO_PROXY: dind,localhost,127.0.0.1${NO_PROXY:+,${NO_PROXY}}
+  no_proxy: dind,localhost,127.0.0.1${NO_PROXY:+,${NO_PROXY}}
+
+services:
+  dind:
+    image: docker:28.5.2-dind
+    # the daemon's TLS certificate is issued for its hostname; clients
+    # connect to tcp://dind:2376, so the names must match
+    hostname: dind
+    privileged: true            # required by Docker-in-Docker
+    entrypoint: ["/bin/sh", "/openii-docker/dind-entrypoint.sh"]
+    environment:
+      <<: *proxy
+      DOCKER_TLS_CERTDIR: /certs
+    volumes:
+      - dind-certs:/certs
+      - dind-data:/var/lib/docker
+      - ./docker:/openii-docker:ro
+      - ./docker/certs:/openii-certs:ro
+      # Terminal-Bench bind-mounts log dirs under the run's results folder
+      # into task containers. The daemon resolves those paths on ITS
+      # filesystem, so results must be mounted here at the same path as in
+      # the OpenII container.
+      - ./results:/opt/openii/results
+    healthcheck:
+      test: ["CMD", "docker", "info"]
+      interval: 3s
+      timeout: 5s
+      retries: 40
+
+  openii:
+    build:
+      context: .
+      dockerfile: docker/Dockerfile
+      # set OPENII_BUILD_NETWORK=host when the proxy only listens on the host
+      network: ${OPENII_BUILD_NETWORK:-default}
+      args:
+        HTTP_PROXY: ${HTTP_PROXY:-}
+        HTTPS_PROXY: ${HTTPS_PROXY:-}
+        NO_PROXY: ${NO_PROXY:-}
+    image: openii:local
+    # API keys: either `-e NAME` on `docker compose run` (bin/openii-docker
+    # does this for the profile's api_key_env / hf_token_env), or a
+    # git-ignored .env file next to this one.
+    env_file:
+      - path: .env
+        required: false
+    depends_on:
+      dind:
+        condition: service_healthy
+    environment:
+      <<: *proxy
+      DOCKER_HOST: tcp://dind:2376
+      DOCKER_TLS_VERIFY: "1"
+      DOCKER_CERT_PATH: /certs/client
+    volumes:
+      - dind-certs:/certs:ro
+      - ./results:/opt/openii/results
+      - ./profiles:/opt/openii/profiles:ro
+      - ./docker/certs:/opt/openii/docker/certs:ro
+      - cache:/root/.cache       # HF datasets, Terminal-Bench dataset cache
+
+volumes:
+  dind-certs:
+  dind-data:
+  cache:

@@ -18,5 +18,16 @@ jobs:
       - uses: astral-sh/setup-uv@v6
       - name: Lint
         run: uv run --no-project --python ${{ matrix.python }} --with ruff ruff check .
-      - name: Unit tests (offline: no endpoint, no docker)
+      - name: "Unit tests (offline - no endpoint, no docker)"
         run: uv run --no-project --python ${{ matrix.python }} --with pytest --with pyyaml --with datasets pytest -q
+
+  docker-config:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Compose file is valid
+        run: docker compose config -q
+      - name: Shell scripts parse
+        run: |
+          bash -n bin/run bin/report bin/setup.sh bin/openii-docker docker/entrypoint.sh
+          sh -n docker/dind-entrypoint.sh

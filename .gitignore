@@ -8,3 +8,5 @@ __pycache__/
 # model profiles are local (endpoints, internal hostnames); only the example is tracked
 profiles/*.yaml
 !profiles/example.yaml
+.env
+docker/certs/*.crt

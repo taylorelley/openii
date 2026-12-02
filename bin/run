@@ -6,4 +6,4 @@ if [ ! -d "$ROOT/.venv" ]; then
   echo "orchestrator venv missing — run bin/setup.sh first" >&2
   exit 1
 fi
-exec "$ROOT/.venv/bin/python" -m openii.cli "$@"
+exec "$ROOT/.venv/bin/python" -m openii.cli run "$@"
