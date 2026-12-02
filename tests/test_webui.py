@@ -488,3 +488,87 @@ def test_bundled_ui_is_present():
 def test_bin_webui_is_executable():
     p = Path(__file__).resolve().parent.parent / "bin" / "webui"
     assert os.access(p, os.X_OK) and "openii.webui" in p.read_text()
+
+
+# --- review fixes: runs outlive the web UI; ad-hoc runs can be resumed ----------
+
+def test_job_output_goes_to_log_file_not_a_pipe(tmp_path, monkeypatch):
+    """If the web UI stops mid-run, the CLI must keep a writable stdout: it
+    writes to the log file itself, never to a pipe only the server reads."""
+    monkeypatch.setenv("MY_MODEL_API_KEY", "k")
+    results = tmp_path / "results"
+    rd = results / "example" / "smoke" / "20261201-000000_reasoning-off"
+    py = _fake_python(tmp_path, f'echo "[openii] run dir: {rd}"\nsleep 0.4\necho "late output"\n')
+    jm = jobs.JobManager(results, python=py)
+    j = jm.submit({"profile": "example"}, ["example"])
+    proc = jm._procs[j["id"]]
+    assert proc.stdout is None  # no pipe: the child holds the log file itself
+    assert _wait(lambda: jm.get(j["id"])["run_id"] == "example/smoke/20261201-000000_reasoning-off")
+    assert _wait(lambda: jm.get(j["id"])["state"] == "done")
+    assert "late output" in jm.log_path(j["id"]).read_text()
+
+
+def test_restart_recovers_run_id_from_log(tmp_path):
+    rd = tmp_path / "p" / "smoke" / "20261201-000000_reasoning-off"
+    d = tmp_path / ".webui" / "jobs"
+    write_json(d / "j1.json", {"id": "j1", "state": "running", "created_utc": "a", "run_id": None})
+    (d / "j1.log").write_text(f"[openii] run dir: {rd}\n[openii] === lm ===\n")
+    jm = jobs.JobManager(tmp_path)
+    assert jm.get("j1")["state"] == "detached"
+    assert jm.get("j1")["run_id"] == "p/smoke/20261201-000000_reasoning-off"
+
+
+def test_adhoc_run_records_key_env_and_can_be_resumed(tmp_path, monkeypatch):
+    """The form resumes an ad-hoc run with its original endpoint, model, label
+    and reasoning style; those arguments must pass the CLI's resume checks."""
+    monkeypatch.setenv("ADHOC_KEY", "sk-not-stored")
+    results = tmp_path / "results"
+    monkeypatch.setattr(cli, "RUNNERS", {n: type("F", (), {"run": lambda *a: None})() for n in cli.ENGINES})
+    monkeypatch.setattr(cli, "run_dir_for", lambda p, t, r: results / p / t / f"20261201-000000_reasoning-{r}")
+    first = ["run", "--base-url", "http://h:8000/v1/chat/completions", "--model", "qwen3-8b",
+             "--api-key-env", "ADHOC_KEY", "--label", "Qwen 3 8B", "--reasoning-style", "qwen",
+             "--tier", "smoke", "--only", "lm", "--no-meter"]
+    assert cli.main(first) == 0
+    run = next(results.glob("*/smoke/*"))
+    cfg = read_json(run / "run_config.json")
+    assert cfg["api_key_env"] == "ADHOC_KEY" and cfg["reasoning_style"] == "qwen"
+    assert "sk-not-stored" not in (run / "run_config.json").read_text()
+
+    # what the Launch page sends for "Resume" on this run
+    req = {"mode": "adhoc", "base_url": cfg["base_url"], "model": cfg["model"],
+           "label": cfg["label"], "api_key_env": cfg["api_key_env"],
+           "reasoning_style": cfg["reasoning_style"], "tier": "smoke", "reasoning": "off",
+           "only": ["tau3"], "run_dir": data.run_id(results, run)}
+    args, _ = jobs.build_argv(req, results, ["example"])
+    assert cli.main(["run", *args, "--no-meter"]) == 0
+    assert read_json(run / "run_config.json")["engines"] == ["lm", "tau3"]
+
+
+def test_run_finishes_after_web_ui_process_exits(tmp_path):
+    """The real scenario: the server process dies mid-run. The CLI (its own
+    session, writing to its own log file) must keep going and finish."""
+    import subprocess
+    import sys
+    results = tmp_path / "results"
+    marker = tmp_path / "finished"
+    py = _fake_python(tmp_path, "echo started\nsleep 1\n"
+                                "for i in 1 2 3; do echo \"still writing $i\"; done\n"
+                                f"touch {marker}\n")
+    server = (
+        "import os, sys, time\n"
+        "from pathlib import Path\n"
+        "from openii.webui import jobs\n"
+        f"jm = jobs.JobManager(Path({str(results)!r}), python={py!r})\n"
+        "j = jm.submit({'mode': 'adhoc', 'base_url': 'http://h/v1/chat/completions',"
+        " 'model': 'm', 'api_key_env': 'K'}, [])\n"
+        "print(j['id'], flush=True)\n"
+        "time.sleep(0.3)\n"
+        "os._exit(0)  # the web UI goes away mid-run\n"
+    )
+    out = subprocess.run([sys.executable, "-c", server], cwd=Path(__file__).resolve().parent.parent,
+                         env={**os.environ, "K": "x"}, capture_output=True, text=True, timeout=30)
+    assert out.returncode == 0, out.stderr
+    job_id = out.stdout.split()[0]
+    assert _wait(marker.exists, timeout=15), "the run did not finish after the UI exited"
+    log = (results / ".webui" / "jobs" / f"{job_id}.log").read_text()
+    assert "started" in log and "still writing 3" in log

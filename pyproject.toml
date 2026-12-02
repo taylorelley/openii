@@ -1,6 +1,6 @@
 [project]
 name = "openii"
-version = "0.2.0"
+version = "0.3.0"
 description = "OpenII (Open Intelligence Index): repeatable model evaluation suite (AA-style indexes)"
 requires-python = ">=3.10"
 # runtime: only pyyaml. `datasets` is used by openii/provision.py, which

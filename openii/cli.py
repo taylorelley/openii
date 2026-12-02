@@ -139,6 +139,9 @@ def cmd_run(args) -> int:
         "tier": tier.name,
         "reasoning": prof.reasoning.describe(),
         "reasoning_request_fields": prof.reasoning.extra(),
+        "reasoning_style": prof.reasoning.style,
+        # the variable's name only (never the key), so a resume can reuse it
+        "api_key_env": prof.api_key_env,
         "engines": all_engines,
         "concurrency": prof.concurrency,
         "notes": prof.notes,

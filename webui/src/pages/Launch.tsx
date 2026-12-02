@@ -3,10 +3,10 @@ import { Check, KeyRound, Play, Server, ShieldAlert, Terminal } from "lucide-rea
 import { useEffect, useMemo, useState } from "react";
 import { Link, useNavigate, useSearchParams } from "react-router-dom";
 import { Badge, Button, Callout, Card, Empty, ErrorBox, Field, inputCls, PageHeader, Segmented, Spinner, Toggle } from "../components/ui";
-import { api } from "../lib/api";
+import { api, q, useApi } from "../lib/api";
 import { ENGINE_LABELS, runName } from "../lib/format";
 import { useStore } from "../lib/store";
-import type { Job } from "../lib/types";
+import type { Job, RunDetail } from "../lib/types";
 
 const TIER_TEXT: Record<string, string> = {
   smoke: "Sanity check with small samples. Use it to confirm the endpoint, keys and engines work.",
@@ -39,13 +39,33 @@ export default function Launch() {
     if (!profile && meta.profiles.length) setProfile((meta.profiles.find((p) => p.key_set && !p.error) ?? meta.profiles[0]).name);
   }, [meta]); // eslint-disable-line react-hooks/exhaustive-deps
 
+  // Resume: restore exactly how the run was started. A run from a saved
+  // profile resumes with that profile; an ad-hoc run (its "profile" is a name
+  // made from the label, with no YAML behind it) gets its endpoint, model,
+  // label and reasoning style back from run_config.json.
+  const resumeRun = useApi<RunDetail>(resumeId ? `/api/run?${q({ id: resumeId })}` : null);
+  const resumeAdhoc = !!resume && !!meta && !meta.profiles.some((p) => p.name === resume.profile && !p.error);
   useEffect(() => {
-    if (!resume) return;
-    setMode("profile");
-    setProfile(resume.profile);
+    if (!resume || !meta) return;
     setTier(resume.tier);
     setReasoning(resume.reasoning_level);
-  }, [resume?.id]); // eslint-disable-line react-hooks/exhaustive-deps
+    if (!resumeAdhoc) {
+      setMode("profile");
+      setProfile(resume.profile);
+      return;
+    }
+    const cfg = (resumeRun.data?.config ?? {}) as Record<string, unknown>;
+    const str = (k: string) => (typeof cfg[k] === "string" ? (cfg[k] as string) : "");
+    const style = str("reasoning_style") || (str("reasoning").match(/\((\w+)\)/)?.[1] ?? "");
+    setMode("adhoc");
+    setAdhoc({
+      base_url: str("base_url"),
+      model: str("model") || resume.model || "",
+      label: str("label") || resume.label,
+      api_key_env: str("api_key_env"),
+      reasoning_style: ["qwen", "openai", "none"].includes(style) ? style : "",
+    });
+  }, [resume?.id, resumeAdhoc, resumeRun.data, meta]); // eslint-disable-line react-hooks/exhaustive-deps
 
   const prof = meta?.profiles.find((p) => p.name === profile);
   const levels = mode === "profile" ? prof?.reasoning_levels ?? [] : adhoc.reasoning_style === "openai" ? ["minimal", "low", "medium", "high"] : adhoc.reasoning_style === "none" ? ["off"] : ["off", "on"];
@@ -140,18 +160,23 @@ export default function Launch() {
               )
             ) : (
               <div className="grid gap-4 sm:grid-cols-2">
+                {resume && (
+                  <p className="text-[13px] text-ink-2 sm:col-span-2">
+                    This run used an ad-hoc endpoint. Its endpoint, model and name are restored and fixed; give the environment variable that holds its API key.
+                  </p>
+                )}
                 <div className="sm:col-span-2">
                   <Field label="Chat-completions URL" hint="The full URL, ending in /chat/completions.">
-                    <input className={inputCls} placeholder="http://10.0.0.5:8000/v1/chat/completions" value={adhoc.base_url} onChange={(e) => setAdhoc({ ...adhoc, base_url: e.target.value })} />
+                    <input className={clsx(inputCls, resume && "opacity-60")} readOnly={!!resume} placeholder="http://10.0.0.5:8000/v1/chat/completions" value={adhoc.base_url} onChange={(e) => setAdhoc({ ...adhoc, base_url: e.target.value })} />
                   </Field>
                 </div>
-                <Field label="Model id"><input className={inputCls} placeholder="my-model" value={adhoc.model} onChange={(e) => setAdhoc({ ...adhoc, model: e.target.value })} /></Field>
-                <Field label="Display name" hint="Defaults to the model id."><input className={inputCls} value={adhoc.label} onChange={(e) => setAdhoc({ ...adhoc, label: e.target.value })} /></Field>
+                <Field label="Model id"><input className={clsx(inputCls, resume && "opacity-60")} readOnly={!!resume} placeholder="my-model" value={adhoc.model} onChange={(e) => setAdhoc({ ...adhoc, model: e.target.value })} /></Field>
+                <Field label="Display name" hint={resume ? "Fixed: it names the run being resumed." : "Defaults to the model id."}><input className={clsx(inputCls, resume && "opacity-60")} readOnly={!!resume} value={adhoc.label} onChange={(e) => setAdhoc({ ...adhoc, label: e.target.value })} /></Field>
                 <Field label="API key environment variable" hint="The name of a variable set where the web UI runs. Keys are never sent from the browser.">
                   <input className={clsx(inputCls, "font-mono")} placeholder="MY_MODEL_API_KEY" value={adhoc.api_key_env} onChange={(e) => setAdhoc({ ...adhoc, api_key_env: e.target.value })} />
                 </Field>
                 <Field label="Reasoning style">
-                  <select className={inputCls} value={adhoc.reasoning_style} onChange={(e) => { setAdhoc({ ...adhoc, reasoning_style: e.target.value }); setReasoning(""); }}>
+                  <select className={clsx(inputCls, resume && "opacity-60")} disabled={!!resume} value={adhoc.reasoning_style} onChange={(e) => { setAdhoc({ ...adhoc, reasoning_style: e.target.value }); setReasoning(""); }}>
                     <option value="">auto (qwen if the id contains "qwen")</option>
                     <option value="qwen">qwen (enable_thinking)</option>
                     <option value="openai">openai (reasoning_effort)</option>

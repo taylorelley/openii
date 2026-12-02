@@ -1,5 +1,6 @@
 # OpenII: Open Intelligence Index
 
+OpenII is a repeatable, open model evaluation suite.
 One `git pull`, one profile, one command: a detailed report with a composite
 Intelligence Index (Artificial Analysis-style, logit-normalised, geometric mean)
 plus six industry capability indexes (Finance & Accounting, Strategy & Ops,

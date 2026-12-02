@@ -152,6 +152,8 @@ class JobManager:
                 # runs in its own session); its run's status.json says so
                 j["state"] = "detached" if j.get("state") != "queued" else "cancelled"
                 j["note"] = "web UI restarted while this job was active"
+                if not j.get("run_id") and j.get("id"):
+                    j["run_id"] = self.run_id_from_log(j["id"])  # the CLI kept logging
                 write_json(f, j)
             self._jobs[j["id"]] = j
 
@@ -224,41 +226,61 @@ class JobManager:
         env = os.environ.copy()
         env["PYTHONUNBUFFERED"] = "1"
         env["OPENII_RESULTS_DIR"] = str(self.root.resolve())
-        log = open(self.log_path(j["id"]), "ab")
-        try:
-            proc = subprocess.Popen(cmd, cwd=ROOT, env=env, stdout=subprocess.PIPE,
-                                    stderr=subprocess.STDOUT, stdin=subprocess.DEVNULL,
-                                    start_new_session=True)
-        except OSError as e:
-            log.write(f"[webui] could not start: {e}\n".encode())
-            log.close()
-            j.update(state="failed", finished_utc=_now(), error=str(e))
-            self._save(j)
-            return
+        # The CLI writes straight to the log file, not to a pipe this server
+        # reads: if the web UI stops mid-run, the CLI (in its own session)
+        # keeps a writable stdout and finishes on its own.
+        with open(self.log_path(j["id"]), "ab") as log:
+            try:
+                proc = subprocess.Popen(cmd, cwd=ROOT, env=env, stdout=log,
+                                        stderr=subprocess.STDOUT, stdin=subprocess.DEVNULL,
+                                        start_new_session=True)
+            except OSError as e:
+                log.write(f"[webui] could not start: {e}\n".encode())
+                j.update(state="failed", finished_utc=_now(), error=str(e))
+                self._save(j)
+                return
         self._procs[j["id"]] = proc
         j.update(state="running", started_utc=_now(), pid=proc.pid)
         self._save(j)
-        threading.Thread(target=self._pump, args=(j["id"], proc, log), daemon=True).start()
+        threading.Thread(target=self._watch, args=(j["id"], proc), daemon=True).start()
 
-    def _pump(self, job_id: str, proc: subprocess.Popen, log) -> None:
-        with log:
-            for raw in iter(proc.stdout.readline, b""):
-                log.write(raw)
-                log.flush()
-                line = raw.decode("utf-8", errors="replace").rstrip("\n")
-                m = _RUN_DIR_LINE.match(line) or _RESUME_LINE.match(line)
-                if m:
-                    try:
-                        rid = data.run_id(self.root, Path(m.group(1).strip()))
-                    except ValueError:
-                        rid = None
-                    with self._lock:
-                        self._jobs[job_id]["run_id"] = rid
-                        self._save(self._jobs[job_id])
-            rc = proc.wait()
+    def run_id_from_log(self, job_id: str) -> str | None:
+        """The run dir the CLI announced on its console ("run dir: ..." or
+        "resuming in ..."), as a run id under the results root."""
+        try:
+            with open(self.log_path(job_id), "rb") as fh:
+                head = fh.read(256_000).decode("utf-8", errors="replace")
+        except OSError:
+            return None
+        for line in head.splitlines():
+            m = _RUN_DIR_LINE.match(line) or _RESUME_LINE.match(line)
+            if m:
+                try:
+                    return data.run_id(self.root, Path(m.group(1).strip()))
+                except ValueError:
+                    return None
+        return None
+
+    def _watch(self, job_id: str, proc: subprocess.Popen, poll: float = 0.5) -> None:
+        """Pick up the run id from the log as soon as the CLI prints it, then
+        record how the CLI exited."""
+        while True:
+            try:
+                rc = proc.wait(timeout=poll)
+                break
+            except subprocess.TimeoutExpired:
+                rc = None
+            with self._lock:
+                need = self._jobs[job_id].get("run_id") is None
+            if need and (rid := self.run_id_from_log(job_id)):
+                with self._lock:
+                    self._jobs[job_id]["run_id"] = rid
+                    self._save(self._jobs[job_id])
         with self._lock:
             j = self._jobs[job_id]
             self._procs.pop(job_id, None)
+            if j.get("run_id") is None:
+                j["run_id"] = self.run_id_from_log(job_id)
             if j["state"] == "cancelling":
                 state = "cancelled"
             else:
