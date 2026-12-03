@@ -168,10 +168,16 @@ def sample_health(outdir: Path) -> dict | None:
         return None
     n = null = empty = unparsed = 0
     for f in files:
-        for line in f.read_text(errors="replace").splitlines():
+        # split on "\n" only: str.splitlines() also breaks on U+2028, U+0085,
+        # form feed etc., which json.dumps(ensure_ascii=False) leaves raw
+        # inside strings (GPQA's questions contain U+2028)
+        for line in f.read_text(errors="replace").split("\n"):
             if not line.strip():
                 continue
-            s = json.loads(line)
+            try:
+                s = json.loads(line)
+            except json.JSONDecodeError:
+                continue  # a damaged line must not fail the whole engine
             n += 1
             raw = _flatten(s.get("resps"))
             if any(r == NULL_MARKER for r in raw):

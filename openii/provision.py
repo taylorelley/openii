@@ -10,7 +10,7 @@ import json
 from pathlib import Path
 
 IDS_PATH = Path(__file__).resolve().parent / "tasks" / "swe_ids_lite.json"
-DATASET = "princeton-nlp/SWE-bench_Lite"
+DATASET = "SWE-bench/SWE-bench_Lite"  # keep in sync with runners/swebench.py
 
 
 def main() -> None:

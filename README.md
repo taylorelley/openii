@@ -410,8 +410,9 @@ read-only token. In Docker, pass it with `HF_TOKEN` in `.env` or a profile's
 - SWE-bench agents run through `mini-extra swebench`: each instance runs in
   its official SWE-bench Docker image (the same environment the evaluation
   uses), with a 100-step limit. The images are pulled from Docker Hub.
-  Evaluation uses `swebench eval princeton-nlp/SWE-bench_Lite` (swebench 5.x
-  has no `lite` alias) and reads its JSON report.
+  Agent and evaluation both use `SWE-bench/SWE-bench_Lite` (`swebench eval
+  SWE-bench/SWE-bench_Lite`): swebench 5.x needs its `image`, `eval_script`
+  and `log_parser` columns, which `princeton-nlp/SWE-bench_Lite` lacks.
 - The tau2-bench NL-assertion judge honours `TAU2_NL_JUDGE_MODEL` and
   `TAU2_NL_JUDGE_ARGS` (a local patch, `bin/patch_tau2.py`, applied by
   `setup.sh`) so all judge roles run on the profile's endpoint.

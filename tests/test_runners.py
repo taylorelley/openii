@@ -228,7 +228,7 @@ def test_swe_helpers(tmp_path):
     assert [r["model_patch"] for r in rows] == ["diff", "", ""]
     cmd = sw._eval_cmd(tmp_path / "p.jsonl", ["a__b-1"], 2, tmp_path / "rep")
     # swebench 5.x has no "lite" alias: the dataset must be the full HF id
-    assert cmd[2] == "princeton-nlp/SWE-bench_Lite" and "lite" not in cmd
+    assert cmd[2] == "SWE-bench/SWE-bench_Lite" and "lite" not in cmd
     assert cmd[cmd.index("--run-id") + 1] == sw.RUN_ID
     (tmp_path / "rep").mkdir()
     (tmp_path / "rep" / f"openai__m.{sw.RUN_ID}.json").write_text(json.dumps({
@@ -325,6 +325,18 @@ def test_sample_health(tmp_path):
     assert lm.sample_health(tmp_path / "none") is None
 
 
+def test_sample_health_unicode_line_separators(tmp_path):
+    """lm-eval writes U+2028 etc. raw inside JSON strings (GPQA has them);
+    they must not split a sample line. A damaged line is skipped."""
+    d = tmp_path / "m"
+    d.mkdir()
+    row = {"resps": [["A B\x0cC\x85D"]], "filtered_resps": ["A"],
+           "doc": {"q": "x y"}}
+    text = json.dumps(row, ensure_ascii=False) + "\n" + '{"resps": [["trunc\n'
+    (d / "samples_t_2026.jsonl").write_text(text)
+    assert lm.sample_health(tmp_path) == {"n": 1, "null": 0, "empty": 0, "unparsed": 0}
+
+
 def test_lm_command_logs_samples_and_marks_null(tmp_path, monkeypatch):
     from openii.tiers import LMSpec, Tier
     monkeypatch.setattr(lm, "ensure_bin", lambda p: None)
@@ -362,3 +374,10 @@ def test_lm_sandbox_wrapper(tmp_path, monkeypatch):
     assert (str(tmp_path / "lm" / "t"), 65534, 65534) in chowned
     # outside the container (no sandbox vars): unchanged
     assert lm._sandboxed(["x"], {"A": "1"}, tmp_path) == (["x"], {"A": "1"})
+
+
+def test_swe_dataset_consistent():
+    """Agent, eval and the provisioned instance list use one dataset."""
+    from openii import provision
+    from openii.runners import swebench as sw
+    assert sw.SUBSET == sw.DATASET == provision.DATASET == "SWE-bench/SWE-bench_Lite"

@@ -5,7 +5,7 @@ official SWE-bench docker image (the same environment the evaluation uses),
 so model-issued shell commands never run on the host. Predictions are saved
 per instance as they finish, and a re-run into the same run dir skips
 instances already predicted.
-Eval: `swebench eval princeton-nlp/SWE-bench_Lite` in docker (resolved %).
+Eval: `swebench eval SWE-bench/SWE-bench_Lite` in docker (resolved %).
 """
 
 from __future__ import annotations
@@ -21,8 +21,12 @@ from ..common import ROOT, Profile, ensure_bin, read_json, sh, timeout_msg, writ
 SWE = ROOT / "vendor" / "swe-bench"
 VENV = SWE / ".venv"
 IDS_FILE = ROOT / "openii" / "tasks" / "swe_ids_lite.json"
-DATASET = "princeton-nlp/SWE-bench_Lite"
-SUBSET, SPLIT = "lite", "test"
+# The SWE-bench org copy: swebench 5.x needs its image / eval_script /
+# log_parser columns (princeton-nlp/SWE-bench_Lite lacks them, and eval fails
+# with KeyError: 'image'). Same 300 instances. The agent reads the same
+# dataset (mini-swe-agent's "lite" alias still means princeton-nlp).
+DATASET = "SWE-bench/SWE-bench_Lite"
+SUBSET, SPLIT = DATASET, "test"
 # Agent step budget per instance. (The previous runner set `max_steps`, which
 # mini-swe-agent does not recognise, so it ran unbounded.)
 STEP_LIMIT = 100
