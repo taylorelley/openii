@@ -17,7 +17,7 @@ import sys
 from datetime import datetime, timezone
 from pathlib import Path
 
-from .common import ROOT, Profile, read_json, sh, write_json
+from .common import ROOT, Profile, read_json, sh, with_saved_hf_token, write_json
 
 PREFETCH_FILE = Path.home() / ".cache" / "openii" / "prefetch.json"
 LOG_DIR = Path.home() / ".cache" / "openii"
@@ -51,7 +51,7 @@ def swe_image(instance_id: str) -> str:
 def prefetch(tier, profile: Profile | None, engines: list[str], swe_images: bool) -> dict:
     from .runners import lm, swebench, terminalbench
 
-    env = profile.env() if profile else os.environ.copy()
+    env = profile.env() if profile else with_saved_hf_token(os.environ.copy())
     LOG_DIR.mkdir(parents=True, exist_ok=True)
     revisions: dict = {}
     failures: list[str] = []
@@ -60,7 +60,9 @@ def prefetch(tier, profile: Profile | None, engines: list[str], swe_images: bool
         tasks = [s.task for s in tier.lm]
         print(f"[prefetch] lm: {len(tasks)} tasks")
         cmd = [str(lm.HARNESS / ".venv" / "bin" / "python"), "-m", "openii._prefetch_lm", *tasks]
-        env_lm = dict(env, PYTHONPATH=str(ROOT))
+        # HumanEval's code_eval scorer refuses to load without this flag (the
+        # lm runner sets it too). Prefetch only loads it; no code is executed.
+        env_lm = dict(env, PYTHONPATH=str(ROOT), HF_ALLOW_CODE_EVAL="1")
         cmd, env_lm = lm._sandboxed(cmd, env_lm, LOG_DIR / "sandbox-scratch")
         log = LOG_DIR / "prefetch-lm.log"
         log.unlink(missing_ok=True)

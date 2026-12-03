@@ -38,7 +38,7 @@ COPY . .
 # leaderboard results (~0.6 GB), and tau2's non-English language packs and
 # opt-in extensions (~0.15 GB). Keep multilingual/en: tau2 loads the English
 # pack on every run (default user persona, run artifacts).
-RUN bin/setup.sh \
+RUN OPENII_SKIP_PREFETCH=1 OPENII_SETUP_NONINTERACTIVE=1 bin/setup.sh \
  && rm -rf "$UV_CACHE_DIR" vendor/*/.git vendor/tau2-bench/data/tau2/results \
  && cd vendor/tau2-bench/data/tau2 \
  && rm -rf multilingual_extensions multilingual/es multilingual/hi \

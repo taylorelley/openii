@@ -23,7 +23,7 @@ component weightings with local, reproducible substitute benchmarks.
 
 ```bash
 git clone <repo-url> openii && cd openii
-bin/setup.sh                                  # one-time: engines + venvs (pinned)
+bin/setup.sh                                  # one-time: engines, venvs, datasets (pinned)
 cp profiles/example.yaml profiles/my-model.yaml   # then edit it (git-ignored)
 export MY_MODEL_API_KEY=sk-...                # bearer token for the profile's model
 bin/run --profile my-model --tier smoke       # sanity check + rough numbers
@@ -355,6 +355,37 @@ Lite and Terminal-Bench datasets, and records each Hugging Face dataset's
 exact revision. Every run copies those revisions into `run_config.json`, so a
 result can be traced to the data it used. `--offline` stops the engines from
 contacting the Hugging Face Hub at all.
+
+`bin/setup.sh` runs prefetch for you as its last step: every tier's datasets
+(it prefetches the `full` tier, whose tasks include the smaller tiers'), and
+the smoke tier's SWE-bench image when a Docker daemon is reachable, so a
+first smoke run does not time out pulling it. Pulling the standard tier's
+100 images takes tens of GB, so that is opt-in. Environment variables:
+
+| Variable | Effect |
+|---|---|
+| `OPENII_PREFETCH_TIER` | tier whose datasets to download (default `full`) |
+| `OPENII_PREFETCH_SWE_IMAGES` | `smoke` (default), `standard`, `full` or `none` |
+| `OPENII_SKIP_PREFETCH=1` | skip prefetch entirely (the Docker image build does) |
+| `OPENII_SETUP_NONINTERACTIVE=1` | never prompt (CI, scripted installs) |
+
+Failed downloads are reported but do not fail setup; runs retry them.
+
+### Hugging Face token (GPQA Diamond)
+
+GPQA Diamond is a gated dataset. When no token is found, `bin/setup.sh`
+asks for one (hidden input; press Enter to skip), checks that the account
+has been granted access to `Idavidrein/gpqa`, and saves it where the
+Hugging Face hub looks for it (`~/.cache/huggingface/token`, mode 0600, or
+`$HF_TOKEN_PATH`). Before pasting it, accept the dataset's terms at
+<https://huggingface.co/datasets/Idavidrein/gpqa> and create a Read token at
+<https://huggingface.co/settings/tokens>. Runs, including those started from
+the web UI, pass the saved token to the engines as `HF_TOKEN`; an exported
+`HF_TOKEN`, or a profile's `hf_token_env`, takes precedence. Re-run
+`bin/setup.sh` to replace a rejected token. Like the model API key, the
+token is visible to the processes that run model-written code, so use a
+read-only token. In Docker, pass it with `HF_TOKEN` in `.env` or a profile's
+`hf_token_env` instead; the image build does not prompt.
 
 ## Re-running and resuming
 

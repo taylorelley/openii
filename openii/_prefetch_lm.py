@@ -13,11 +13,21 @@ import sys
 from lm_eval.tasks import TaskManager
 
 
-def main(tasks: list[str]) -> None:
+def main(tasks: list[str]) -> int:
     tm = TaskManager(include_path="openii/tasks/lm")
-    loaded = tm.load(tasks)
+    # one task at a time: a dataset that cannot be fetched (GPQA without an
+    # HF token) must not stop the others from downloading
+    loaded: dict = {}
+    failed: list[str] = []
+    for t in tasks:
+        try:
+            loaded.update(tm.load([t])["tasks"])
+        except Exception as e:  # noqa: BLE001 - report and carry on
+            print(f"[prefetch] lm: {t} FAILED: {type(e).__name__}: {e}", file=sys.stderr,
+                  flush=True)
+            failed.append(t)
     revs = {}
-    for name, task in sorted(loaded["tasks"].items()):
+    for name, task in sorted(loaded.items()):
         path = getattr(task, "DATASET_PATH", None)
         if not path:
             continue  # bundled data (abstention)
@@ -29,7 +39,11 @@ def main(tasks: list[str]) -> None:
         revs[name] = {"dataset": path, "config": getattr(task, "DATASET_NAME", None),
                       "revision": sha}
     print("OPENII_REVISIONS " + json.dumps(revs), flush=True)
+    if failed:
+        print(f"[prefetch] lm: {len(failed)} task(s) failed: {', '.join(failed)}",
+              file=sys.stderr, flush=True)
+    return 1 if failed else 0
 
 
 if __name__ == "__main__":
-    main(sys.argv[1:])
+    sys.exit(main(sys.argv[1:]))
