@@ -34,6 +34,33 @@ bin/compare results/.../runA results/.../runB # side by side, with significance
 bin/webui                                     # optional web UI: http://localhost:8765
 ```
 
+### Quick start with the published image and web UI
+
+No local build: pull the prebuilt image from GitHub Container Registry and
+drive everything from the browser. Needs Docker with Compose v2.24 or later
+and privileged containers allowed (see [Running in Docker](#running-in-docker-docker-in-docker)).
+The clone is still needed for `docker-compose.yml`, `bin/openii-docker` and
+your profiles.
+
+```bash
+git clone <repo-url> openii && cd openii
+echo "$GHCR_TOKEN" | docker login ghcr.io -u <github-user> --password-stdin   # private package: PAT with read:packages
+export OPENII_IMAGE=ghcr.io/taylorelley/openii:latest   # or :sha-<commit>, :v<version>
+bin/openii-docker pull                                  # fetch the image
+cp profiles/example.yaml profiles/my-model.yaml         # then edit it (git-ignored)
+export MY_MODEL_API_KEY=sk-...                          # key vars must be set before the UI starts
+bin/openii-docker webui                                 # open http://localhost:8765
+```
+
+Start a run from **New run** in the UI and follow it under **Monitor**;
+results land in `./results` on the host. The UI is published on
+`127.0.0.1` only. To reach it from another machine, set
+`OPENII_WEBUI_BIND=0.0.0.0` and `OPENII_WEBUI_TOKEN=<secret>` before
+`bin/openii-docker webui`, then open `http://<host>:8765/?token=<secret>`
+once. Keep `OPENII_IMAGE` exported (or put it in `.env`) for later
+commands, otherwise Compose falls back to building `openii:local`.
+`bin/openii-docker down` stops the Docker-in-Docker daemon afterwards.
+
 Ad-hoc endpoint (no profile file needed):
 
 ```bash
