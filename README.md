@@ -125,8 +125,9 @@ How it works and what it trusts:
   run takes the key typed into the form, or none for an unprotected
   endpoint. That key is held in memory only and reaches the CLI through its
   environment, never its arguments or a file, so it must be typed again to
-  resume the run. Without `--token` over plain HTTP, the key crosses the
-  network unencrypted; keep the UI on 127.0.0.1 or put it behind HTTPS.
+  resume the run. Over plain HTTP the key crosses the network unencrypted,
+  even with `--token` (it authenticates, it does not encrypt); keep the UI
+  on 127.0.0.1 or put it behind HTTPS.
 - The UI can start runs that execute model-written code, so it listens on
   127.0.0.1 by default. To serve it to others, use `--host 0.0.0.0 --token
   SECRET` (or `OPENII_WEBUI_TOKEN`; open `http://host:8765/?token=SECRET`

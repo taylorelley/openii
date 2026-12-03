@@ -260,6 +260,31 @@ def test_build_argv_adhoc(tmp_path):
     assert "sk-very-secret" not in json.dumps(clean) + " ".join(args)  # the key itself is never stored
 
 
+def test_profile_job_keeps_adhoc_key_env(tmp_path, monkeypatch):
+    """Only ad-hoc jobs scrub OPENII_ADHOC_API_KEY; a profile may name it."""
+    monkeypatch.setenv(jobs.ADHOC_KEY_ENV, "sk-from-env")
+    out = tmp_path / "env.txt"
+    py = _fake_python(tmp_path, f'echo "${jobs.ADHOC_KEY_ENV}" > {out}\n')
+    jm = jobs.JobManager(tmp_path / "results", python=py)
+    j = {"id": "p1", "state": "queued", "request": {"mode": "profile"},
+         "argv": ["openii", "run"], "created_utc": "x"}
+    jm._jobs["p1"] = j
+    jm._start(j)
+    assert _wait(lambda: jm.get("p1")["state"] not in jobs.ACTIVE)
+    assert out.read_text().strip() == "sk-from-env"
+
+
+def test_failed_launch_keeps_key_for_retry(tmp_path, monkeypatch):
+    jm = jobs.JobManager(tmp_path / "results", python=str(tmp_path / "fakepy"))
+    monkeypatch.setattr(jm, "_schedule", lambda: None)
+    j = jm.submit({"mode": "adhoc", "base_url": "http://h/v1/chat/completions", "model": "m",
+                   "api_key": "sk-typed"}, [])
+    monkeypatch.setattr(jm, "log_path", lambda _id: tmp_path / "missing" / "x.log")
+    with pytest.raises(OSError):
+        jm._start(jm._jobs[j["id"]])
+    assert jm._secrets[j["id"]] == {jobs.ADHOC_KEY_ENV: "sk-typed"}
+
+
 def test_build_argv_adhoc_without_key(tmp_path):
     """An unprotected endpoint: no key, no --api-key-env."""
     args, clean, secrets = jobs.build_argv(

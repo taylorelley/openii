@@ -59,14 +59,17 @@ export default function Launch() {
     const str = (k: string) => (typeof cfg[k] === "string" ? (cfg[k] as string) : "");
     const style = str("reasoning_style") || (str("reasoning").match(/\((\w+)\)/)?.[1] ?? "");
     setMode("adhoc");
-    setAdhoc({
+    // keep a key already typed while the run's details were loading
+    setAdhoc((cur) => ({
       base_url: str("base_url"),
       model: str("model") || resume.model || "",
       label: str("label") || resume.label,
-      api_key: "",
+      api_key: cur.api_key,
       reasoning_style: ["qwen", "openai", "none"].includes(style) ? style : "",
-    });
+    }));
   }, [resume?.id, resumeAdhoc, resumeRun.data, meta]); // eslint-disable-line react-hooks/exhaustive-deps
+  // keys are never saved: a different run to resume starts with an empty key
+  useEffect(() => setAdhoc((cur) => ({ ...cur, api_key: "" })), [resumeId]);
 
   const prof = meta?.profiles.find((p) => p.name === profile);
   const levels = mode === "profile" ? prof?.reasoning_levels ?? [] : adhoc.reasoning_style === "openai" ? ["minimal", "low", "medium", "high"] : adhoc.reasoning_style === "none" ? ["off"] : ["off", "on"];

@@ -236,8 +236,10 @@ class JobManager:
     def _start(self, j: dict) -> None:
         cmd = [self.python, "-u", "-m", "openii.cli", *j["argv"][1:]]
         env = os.environ.copy()
-        env.pop(ADHOC_KEY_ENV, None)  # only ever this job's own key
-        env.update(self._secrets.pop(j["id"], {}))
+        if j["request"].get("mode") == "adhoc":
+            env.pop(ADHOC_KEY_ENV, None)  # only ever this job's own key (or none)
+        # kept until the CLI has started, so a failed launch can be retried
+        env.update(self._secrets.get(j["id"], {}))
         env["PYTHONUNBUFFERED"] = "1"
         env["OPENII_RESULTS_DIR"] = str(self.root.resolve())
         # The CLI writes straight to the log file, not to a pipe this server
@@ -249,10 +251,12 @@ class JobManager:
                                         stderr=subprocess.STDOUT, stdin=subprocess.DEVNULL,
                                         start_new_session=True)
             except OSError as e:
+                self._secrets.pop(j["id"], None)
                 log.write(f"[webui] could not start: {e}\n".encode())
                 j.update(state="failed", finished_utc=_now(), error=str(e))
                 self._save(j)
                 return
+        self._secrets.pop(j["id"], None)
         self._procs[j["id"]] = proc
         j.update(state="running", started_utc=_now(), pid=proc.pid)
         self._save(j)
