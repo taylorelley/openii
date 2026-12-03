@@ -77,3 +77,27 @@ def test_run_records_offline_and_revisions(tmp_path, monkeypatch):
     cfg = common.read_json(tmp_path / "run_config.json")
     assert cfg["offline"] is True and cfg["datasets"]["aime24"]["revision"] == "abc"
     assert seen == [True]
+
+
+# --- saved Hugging Face token (bin/setup.sh) --------------------------------
+
+def test_saved_hf_token_fills_hf_token(tmp_path, monkeypatch):
+    from openii.common import with_saved_hf_token
+    tok = tmp_path / "token"
+    tok.write_text("hf_saved\n")
+    monkeypatch.setenv("HF_TOKEN_PATH", str(tok))
+    assert with_saved_hf_token({})["HF_TOKEN"] == "hf_saved"
+
+
+def test_exported_hf_token_wins_over_saved(tmp_path, monkeypatch):
+    from openii.common import with_saved_hf_token
+    tok = tmp_path / "token"
+    tok.write_text("hf_saved")
+    monkeypatch.setenv("HF_TOKEN_PATH", str(tok))
+    assert with_saved_hf_token({"HF_TOKEN": "hf_env"})["HF_TOKEN"] == "hf_env"
+
+
+def test_no_saved_hf_token_leaves_env_alone(tmp_path, monkeypatch):
+    from openii.common import with_saved_hf_token
+    monkeypatch.setenv("HF_TOKEN_PATH", str(tmp_path / "missing"))
+    assert "HF_TOKEN" not in with_saved_hf_token({})

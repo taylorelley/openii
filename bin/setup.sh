@@ -61,6 +61,70 @@ uv pip install -p vendor/terminal-bench/.venv "terminal-bench==0.2.18"
 echo "==> fixed SWE-bench instance list (committed; refresh if missing)"
 vendor/swe-bench/.venv/bin/python -m openii.provision
 
+# ---------------------------------------------------------------------------
+# Hugging Face token: GPQA Diamond is a gated dataset. The token is saved
+# where the hub looks for it (~/.cache/huggingface/token, mode 0600); runs
+# pass it to the engines as HF_TOKEN. An exported HF_TOKEN takes precedence.
+# Non-interactive setups (Docker build, CI, OPENII_SETUP_NONINTERACTIVE=1)
+# skip the prompt.
+echo "==> Hugging Face token (gated GPQA Diamond dataset)"
+HFPY=vendor/lm-evaluation-harness/.venv/bin/python
+hf_rc=0; "$HFPY" bin/hf_token.py check || hf_rc=$?
+if [ "$hf_rc" = 3 ] || [ "$hf_rc" = 2 ]; then
+  if [ -t 0 ] && [ -z "${OPENII_SETUP_NONINTERACTIVE:-}" ]; then
+    cat <<'EOF'
+  GPQA Diamond is gated on Hugging Face. To include it in runs:
+    1. Sign in at https://huggingface.co and accept the dataset's terms at
+       https://huggingface.co/datasets/Idavidrein/gpqa
+    2. Create a "Read" token at https://huggingface.co/settings/tokens
+  Paste the token below (input is hidden), or press Enter to skip.
+EOF
+    hf_tok=""
+    read -rsp "  Hugging Face token: " hf_tok || hf_tok=""
+    echo
+    if [ -n "$hf_tok" ]; then
+      OPENII_HF_TOKEN_INPUT="$hf_tok" "$HFPY" bin/hf_token.py save || true
+    else
+      echo "  skipped: GPQA Diamond will fail until a token is set (re-run bin/setup.sh)."
+    fi
+    unset hf_tok
+  else
+    echo "  no token found and no terminal to ask for one: skipped."
+    echo "  GPQA Diamond needs HF_TOKEN set, or re-run bin/setup.sh in a terminal."
+  fi
+fi
+
+# ---------------------------------------------------------------------------
+# Prefetch: download every dataset now, so runs do not stall or time out on
+# downloads. The full tier's tasks include every smaller tier's. SWE-bench
+# images are pulled for the smoke tier only by default: the standard tier's
+# 100 images need tens of GB (OPENII_PREFETCH_SWE_IMAGES=standard|full|none).
+# OPENII_SKIP_PREFETCH=1 skips this step (the Docker image build does, as it
+# has no Docker daemon and its caches are runtime volumes).
+prefetch_ok=1
+if [ -n "${OPENII_SKIP_PREFETCH:-}" ]; then
+  echo "==> prefetch skipped (OPENII_SKIP_PREFETCH is set)"
+else
+  PREFETCH_TIER=${OPENII_PREFETCH_TIER:-full}
+  echo "==> prefetch datasets for tier '$PREFETCH_TIER'"
+  .venv/bin/python -m openii.cli prefetch --tier "$PREFETCH_TIER" || prefetch_ok=0
+
+  SWE_IMAGES=${OPENII_PREFETCH_SWE_IMAGES:-smoke}
+  if [ "$SWE_IMAGES" != none ]; then
+    if [ "$DOCKER" = 1 ] && docker info >/dev/null 2>&1; then
+      echo "==> SWE-bench Docker images for tier '$SWE_IMAGES'"
+      .venv/bin/python -m openii.cli prefetch --tier "$SWE_IMAGES" --only swe --swe-images \
+        || prefetch_ok=0
+    else
+      echo "==> SWE-bench Docker images skipped (Docker daemon not reachable)"
+    fi
+  fi
+fi
+
 echo
 echo "setup complete."
 [ "$DOCKER" = 1 ] || echo "(docker missing — see warning above)"
+if [ "$prefetch_ok" = 0 ]; then
+  echo "WARNING: some downloads failed (see [prefetch] FAILED above). Runs will"
+  echo "retry them; fix the cause and re-run bin/setup.sh or bin/prefetch."
+fi

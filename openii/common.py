@@ -277,6 +277,7 @@ class Profile:
             tok = os.environ.get(self.hf_token_env)
             if tok:
                 env["HF_TOKEN"] = tok
+        with_saved_hf_token(env)
         if self.offline:
             for k in ("HF_HUB_OFFLINE", "HF_DATASETS_OFFLINE", "HF_EVALUATE_OFFLINE",
                       "TRANSFORMERS_OFFLINE"):
@@ -294,6 +295,29 @@ class Profile:
         p = copy.copy(self)
         p.base_url = base_url
         return p
+
+
+def saved_hf_token() -> str | None:
+    """The token saved by bin/setup.sh (or `hf auth login`), read from the
+    Hugging Face hub's standard location. None when there is none."""
+    path = os.environ.get("HF_TOKEN_PATH") or os.path.join(
+        os.environ.get("HF_HOME") or os.path.join(Path.home(), ".cache", "huggingface"),
+        "token")
+    try:
+        tok = Path(path).read_text().strip()
+    except OSError:
+        return None
+    return tok or None
+
+
+def with_saved_hf_token(env: dict) -> dict:
+    """Pass a saved HF token to the engines as HF_TOKEN when none is set.
+    Needed because the lm-eval sandbox (Docker) gets its own HF_HOME, where
+    the hub would not find the saved token by itself. Gated datasets (GPQA)
+    need it."""
+    if not env.get("HF_TOKEN") and (tok := saved_hf_token()):
+        env["HF_TOKEN"] = tok
+    return env
 
 
 def _safe_name(s: str) -> str:
