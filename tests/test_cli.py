@@ -31,6 +31,13 @@ def test_adhoc_requires_full_url(monkeypatch):
     assert Profile.adhoc("m", "http://h:8000/v1/chat/completions/", "m", "K").base_root == "http://h:8000/v1"
 
 
+def test_adhoc_rejects_url_as_model():
+    with pytest.raises(ConfigError, match="not a URL"):
+        Profile.adhoc("m", "http://h:8000/v1/chat/completions", "http://h:8000/", None)
+    # ids with slashes or colons are fine (HF-style and tagged names)
+    Profile.adhoc("m", "http://h:8000/v1/chat/completions", "Qwen/Qwen3-32B:q4", None)
+
+
 def test_adhoc_key_is_optional(monkeypatch):
     """No --api-key-env: an unprotected endpoint gets a placeholder key."""
     url = "http://h:8000/v1/chat/completions"

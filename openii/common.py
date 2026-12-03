@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import json
 import os
+import re
 import subprocess
 import time
 from dataclasses import dataclass, field
@@ -205,6 +206,7 @@ class Profile:
                 f"profile '{name}': api key empty (env {prof.api_key_env} not set?)"
             )
         _check_base_url(prof.base_url, f"profile '{name}'")
+        _check_model(prof.model, f"profile '{name}'")
         prof.reasoning.validate()
         return prof
 
@@ -214,6 +216,7 @@ class Profile:
         reasoning_style: str | None = None, ca_bundle: str | None = None,
     ) -> Profile:
         _check_base_url(base_url.rstrip("/"), "ad-hoc run")
+        _check_model(model, "ad-hoc run")
         # no --api-key-env: an unprotected endpoint, no key at all
         key = os.environ.get(api_key_env, "") if api_key_env else ""
         if api_key_env and not key:
@@ -329,6 +332,17 @@ def _safe_name(s: str) -> str:
     """A label made safe for use as a results directory name."""
     import re
     return re.sub(r"[^A-Za-z0-9._-]+", "-", s).strip("-") or "adhoc"
+
+
+def _check_model(model: str, who: str) -> None:
+    """The model id is what the server calls the model, not its address. A
+    URL here is a common slip in the web UI form; it ends up in result file
+    names and is wrong for any server that routes on the model name."""
+    if re.match(r"^[a-z][a-z0-9+.-]*://", model.strip(), re.I):
+        raise ConfigError(
+            f"{who}: model must be the model id the server expects (e.g. "
+            f"qwen3-32b; GET <base>/v1/models lists them), not a URL: {model}"
+        )
 
 
 def _check_base_url(url: str, who: str) -> None:

@@ -72,6 +72,9 @@ def build_argv(req: dict, results_root: Path,
             raise JobError("base URL must start with http:// or https://")
         if not model or len(model) > 200:
             raise JobError("model id is required")
+        if re.match(r"^[a-z][a-z0-9+.-]*://", model, re.I):
+            raise JobError("model must be the model id the server expects (as listed by "
+                           "GET <base>/v1/models), not a URL")
         if not isinstance(api_key, str) or len(api_key) > 4096 or any(
                 c in api_key for c in "\r\n\0"):
             raise JobError("API key must be a single line of text")

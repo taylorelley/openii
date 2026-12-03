@@ -234,6 +234,8 @@ def test_build_argv_profile(tmp_path, monkeypatch):
       "api_key": "k\n--offline"}, "single line"),
     ({"mode": "adhoc", "base_url": "http://h/v1/chat/completions", "model": "m",
       "api_key": ["k"]}, "single line"),
+    ({"mode": "adhoc", "base_url": "http://h/v1/chat/completions",
+      "model": "http://h:8080/"}, "not a URL"),
     ({"mode": "shell"}, "unknown mode"),
 ])
 def test_build_argv_rejects(tmp_path, monkeypatch, req, msg):
