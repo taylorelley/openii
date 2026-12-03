@@ -96,7 +96,10 @@ TIERS: dict[str, Tier] = {
     "smoke": Tier(
         name="smoke",
         lm=[
+            # every lm task of the standard tier, at a few questions each, so a
+            # smoke run checks all of them work and every index component runs
             LMSpec("aime24", 5, metric="exact_match", cap_gen=True, system=MATH_SYSTEM),
+            LMSpec("aime25", 5, metric="exact_match", cap_gen=True, system=MATH_SYSTEM),
             LMSpec("minerva_math", 20, cap_gen=True, metric="math_verify"),
             LMSpec("gpqa_diamond_cot_n_shot", 10, metric=GPQA_METRIC, cap_gen=True),
             LMSpec("bbh_fewshot", 20, metric="exact_match", cap_gen=True),
@@ -104,7 +107,8 @@ TIERS: dict[str, Tier] = {
             LMSpec("leaderboard_instruction_following", 20, cap_gen=True,
                    metric="prompt_level_strict_acc"),
             LMSpec("longbench_hotpotqa", 10, metric="score"),
-            *mmlu_pro(10, ["business", "law"]),
+            LMSpec("longbench_2wikimqa", 10, metric="score"),
+            *mmlu_pro(10),
             LMSpec("abstention", 48, metric="acc"),
         ],
         swebench=1,

@@ -85,3 +85,23 @@ def test_humaneval_build_predictions_shape():
     out = utils.build_predictions_chat([["```\ndef f():\n    return 1\n```"], []],
                                        [{"entry_point": "f"}, {"entry_point": "g"}])
     assert out == [["def f():\n    return 1\n"], [""]]
+
+
+def test_smoke_tier_covers_every_index_component():
+    """A smoke run must exercise every benchmark the indexes use, so it
+    catches a broken task before a long standard run (and no index is
+    re-normalised over missing components)."""
+    import yaml
+
+    from openii.common import ROOT
+    from openii.tiers import TIERS
+
+    w = yaml.safe_load((ROOT / "weights.yaml").read_text())
+    specs = [w["intelligence_index"], *w["indices"].values()]
+    needed = {b for s in specs for c in s["components"] for b in c["benchmarks"]}
+    smoke = TIERS["smoke"]
+    have = {s.task for s in smoke.lm}
+    have |= {"swebench"} if smoke.swebench else set()
+    have |= {"tau3"} if smoke.tau3 else set()
+    have |= {"terminal_bench"} if smoke.terminal_bench else set()
+    assert needed - have == set()
