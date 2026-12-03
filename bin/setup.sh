@@ -83,7 +83,17 @@ EOF
     read -rsp "  Hugging Face token: " hf_tok || hf_tok=""
     echo
     if [ -n "$hf_tok" ]; then
-      OPENII_HF_TOKEN_INPUT="$hf_tok" "$HFPY" bin/hf_token.py save || true
+      save_rc=0
+      OPENII_HF_TOKEN_INPUT="$hf_tok" "$HFPY" bin/hf_token.py save || save_rc=$?
+      # An exported HF_TOKEN takes precedence over the saved one. If it was
+      # the rejected token, drop it for the rest of setup (so prefetch uses
+      # the replacement) and tell the user to fix their shell.
+      if [ "$save_rc" != 2 ] && [ -n "${HF_TOKEN:-}" ]; then
+        unset HF_TOKEN
+        echo "  NOTE: your shell exports a rejected HF_TOKEN, which overrides the saved"
+        echo "  token. Run 'unset HF_TOKEN' (and remove it from your shell profile), or"
+        echo "  set it to the new token, before running bin/run or bin/webui."
+      fi
     else
       echo "  skipped: GPQA Diamond will fail until a token is set (re-run bin/setup.sh)."
     fi

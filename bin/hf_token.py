@@ -16,6 +16,7 @@ could not be completed), 2 token rejected, 3 no token found.
 
 import os
 import sys
+import tempfile
 from pathlib import Path
 
 from huggingface_hub import auth_check, whoami
@@ -33,18 +34,25 @@ def _saved() -> str | None:
         return None
 
 
+def _status(e: Exception) -> int | None:
+    """HTTP status carried by an exception, whatever its type (older
+    huggingface_hub releases raise requests.HTTPError rather than
+    HfHubHTTPError for a 401 from whoami)."""
+    return getattr(getattr(e, "response", None), "status_code", None)
+
+
 def _access(tok: str) -> int:
     try:
         user = whoami(token=tok)["name"]
-    except HfHubHTTPError as e:
-        if e.response is not None and e.response.status_code == 401:
+    except Exception as e:  # noqa: BLE001 - HTTP, network, proxy, TLS
+        if _status(e) == 401:
             print("  Hugging Face rejected this token (invalid or revoked).")
             return 2
-        print(f"  could not verify the token ({type(e).__name__}); keeping it anyway.")
-        return 1
-    except Exception as e:  # noqa: BLE001 - network, proxy, TLS
-        print(f"  could not reach Hugging Face ({type(e).__name__}); keeping the token "
-              "unverified.")
+        if isinstance(e, HfHubHTTPError) or _status(e) is not None:
+            print(f"  could not verify the token ({type(e).__name__}); keeping it anyway.")
+        else:
+            print(f"  could not reach Hugging Face ({type(e).__name__}); keeping the token "
+                  "unverified.")
         return 1
     try:
         auth_check(GPQA, repo_type="dataset", token=tok)
@@ -60,12 +68,20 @@ def _access(tok: str) -> int:
 
 
 def _save(tok: str) -> None:
+    """Write to a 0600 temp file beside the target, then rename it into
+    place, so a failed write never destroys a previously saved token."""
     path = Path(HF_TOKEN_PATH)
     path.parent.mkdir(parents=True, exist_ok=True)
-    fd = os.open(path, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
-    with os.fdopen(fd, "w") as fh:
-        fh.write(tok)
-    os.chmod(path, 0o600)  # also when the file already existed
+    fd, tmp = tempfile.mkstemp(dir=path.parent, prefix=".token-", text=True)  # mode 0600
+    try:
+        with os.fdopen(fd, "w") as fh:
+            fh.write(tok)
+            fh.flush()
+            os.fsync(fh.fileno())
+        os.replace(tmp, path)
+    except BaseException:
+        Path(tmp).unlink(missing_ok=True)
+        raise
     print(f"  token saved to {path}")
 
 

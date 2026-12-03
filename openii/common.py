@@ -300,9 +300,14 @@ class Profile:
 def saved_hf_token() -> str | None:
     """The token saved by bin/setup.sh (or `hf auth login`), read from the
     Hugging Face hub's standard location. None when there is none."""
-    path = os.environ.get("HF_TOKEN_PATH") or os.path.join(
-        os.environ.get("HF_HOME") or os.path.join(Path.home(), ".cache", "huggingface"),
-        "token")
+    def expand(p: str) -> str:
+        return os.path.expandvars(os.path.expanduser(p))
+
+    # same resolution as huggingface_hub.constants (HF_TOKEN_PATH, else
+    # HF_HOME/token, HF_HOME defaulting to $XDG_CACHE_HOME/huggingface)
+    hf_home = expand(os.environ.get("HF_HOME") or os.path.join(
+        os.environ.get("XDG_CACHE_HOME") or os.path.join("~", ".cache"), "huggingface"))
+    path = expand(os.environ.get("HF_TOKEN_PATH") or os.path.join(hf_home, "token"))
     try:
         tok = Path(path).read_text().strip()
     except OSError:

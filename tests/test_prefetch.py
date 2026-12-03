@@ -101,3 +101,22 @@ def test_no_saved_hf_token_leaves_env_alone(tmp_path, monkeypatch):
     from openii.common import with_saved_hf_token
     monkeypatch.setenv("HF_TOKEN_PATH", str(tmp_path / "missing"))
     assert "HF_TOKEN" not in with_saved_hf_token({})
+
+
+def test_saved_hf_token_path_matches_hub(tmp_path, monkeypatch):
+    """HF_HOME defaults to $XDG_CACHE_HOME/huggingface, as in huggingface_hub."""
+    from openii.common import saved_hf_token
+    monkeypatch.delenv("HF_TOKEN_PATH", raising=False)
+    monkeypatch.delenv("HF_HOME", raising=False)
+    monkeypatch.setenv("XDG_CACHE_HOME", str(tmp_path))
+    (tmp_path / "huggingface").mkdir()
+    (tmp_path / "huggingface" / "token").write_text("hf_xdg")
+    assert saved_hf_token() == "hf_xdg"
+
+
+def test_saved_hf_token_expands_user(tmp_path, monkeypatch):
+    from openii.common import saved_hf_token
+    monkeypatch.setenv("HOME", str(tmp_path))
+    (tmp_path / "tok").write_text("hf_home")
+    monkeypatch.setenv("HF_TOKEN_PATH", "~/tok")
+    assert saved_hf_token() == "hf_home"
