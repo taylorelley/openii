@@ -31,6 +31,16 @@ def test_adhoc_requires_full_url(monkeypatch):
     assert Profile.adhoc("m", "http://h:8000/v1/chat/completions/", "m", "K").base_root == "http://h:8000/v1"
 
 
+def test_adhoc_key_is_optional(monkeypatch):
+    """No --api-key-env: an unprotected endpoint gets a placeholder key."""
+    url = "http://h:8000/v1/chat/completions"
+    p = Profile.adhoc("m", url, "m", None)
+    assert p.api_key == "" and p.env()["OPENAI_API_KEY"] == "EMPTY"
+    monkeypatch.delenv("OPENII_TEST_UNSET_KEY", raising=False)
+    with pytest.raises(ConfigError, match="OPENII_TEST_UNSET_KEY"):
+        Profile.adhoc("m", url, "m", "OPENII_TEST_UNSET_KEY")
+
+
 def test_bad_tier_is_a_usage_error(capsys):
     with pytest.raises(SystemExit) as e:
         cli.main(["run", "--tier", "huge", "--profile", "example"])
