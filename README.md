@@ -41,7 +41,8 @@ bin/run --base-url http://10.0.0.5:8000/v1/chat/completions --model my-model \
         --api-key-env MY_KEY --label my-model --tier smoke
 ```
 
-Ad-hoc runs also take `--reasoning-style qwen|openai|none` and `--ca-bundle`.
+Leave out `--api-key-env` for an endpoint that needs no key. Ad-hoc runs also
+take `--reasoning-style qwen|openai|none` and `--ca-bundle`.
 
 Reports land in `results/<profile>/<tier>/<timestamp>_reasoning-<level>/`:
 `report.md` (human), `index.json` (machine), `usage.json` (tokens/latency),
@@ -119,9 +120,13 @@ How it works and what it trusts:
   JetBrains Mono for figures (all SIL OFL, bundled so the UI works offline),
   one blue highlight, light and dark themes.
 - A launched run is `python -m openii.cli run ...` with validated arguments,
-  never a shell. API keys stay in environment variables: profiles name the
-  variable, the page only shows whether it is set, and an ad-hoc run takes a
-  variable name, not a key. Set the variables before starting the UI.
+  never a shell. Profiles name an environment variable for their key (set it
+  before starting the UI); the page only shows whether it is set. An ad-hoc
+  run takes the key typed into the form, or none for an unprotected
+  endpoint. That key is held in memory only and reaches the CLI through its
+  environment, never its arguments or a file, so it must be typed again to
+  resume the run. Without `--token` over plain HTTP, the key crosses the
+  network unencrypted; keep the UI on 127.0.0.1 or put it behind HTTPS.
 - The UI can start runs that execute model-written code, so it listens on
   127.0.0.1 by default. To serve it to others, use `--host 0.0.0.0 --token
   SECRET` (or `OPENII_WEBUI_TOKEN`; open `http://host:8765/?token=SECRET`

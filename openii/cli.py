@@ -108,7 +108,7 @@ def cmd_run(args) -> int:
         prof = Profile.adhoc(args.label or args.model, args.base_url, args.model,
                              args.api_key_env, args.reasoning_style, args.ca_bundle)
     else:
-        print("error: give --profile NAME or --base-url/--model/--api-key-env", file=sys.stderr)
+        print("error: give --profile NAME or --base-url/--model [--api-key-env]", file=sys.stderr)
         return 2
     prof.with_reasoning(args.reasoning)
     prof.timeout_scale = args.timeout_scale
@@ -247,7 +247,8 @@ def main(argv=None) -> int:
     r.add_argument("--profile", help="profile name (profiles/<name>.yaml)")
     r.add_argument("--base-url", help="ad-hoc: FULL chat-completions URL")
     r.add_argument("--model", help="ad-hoc: model id at the endpoint")
-    r.add_argument("--api-key-env", help="ad-hoc: env var holding the API key")
+    r.add_argument("--api-key-env", help="ad-hoc: env var holding the API key "
+                   "(omit for an endpoint that needs none)")
     r.add_argument("--label", help="ad-hoc: display name for the run")
     r.add_argument("--tier", default="standard", choices=sorted(TIERS))
     r.add_argument("--only", help="comma list of engines: lm,swe,tau3,terminal")

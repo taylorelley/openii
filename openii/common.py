@@ -146,6 +146,9 @@ class Reasoning:
         )
 
 
+NO_KEY = "EMPTY"  # sent as the API key to an endpoint that needs none
+
+
 @dataclass
 class Profile:
     name: str
@@ -211,9 +214,10 @@ class Profile:
         reasoning_style: str | None = None, ca_bundle: str | None = None,
     ) -> Profile:
         _check_base_url(base_url.rstrip("/"), "ad-hoc run")
-        key = os.environ.get(api_key_env or "", "")
-        if not key:
-            raise ConfigError("ad-hoc run: --api-key-env must point at a set env var")
+        # no --api-key-env: an unprotected endpoint, no key at all
+        key = os.environ.get(api_key_env, "") if api_key_env else ""
+        if api_key_env and not key:
+            raise ConfigError(f"ad-hoc run: env var {api_key_env} (--api-key-env) is not set")
         style = reasoning_style or ("qwen" if "qwen" in model.lower() else "none")
         prof = cls(
             name=_safe_name(label),
@@ -260,7 +264,9 @@ class Profile:
 
     def env(self) -> dict:
         env = os.environ.copy()
-        env["OPENAI_API_KEY"] = self.api_key
+        # OpenAI-style clients refuse an empty key; an unprotected endpoint
+        # ignores the placeholder (the vLLM convention)
+        env["OPENAI_API_KEY"] = self.api_key or NO_KEY
         env["OPENAI_API_BASE"] = self.base_url
         env["OPENAI_BASE_URL"] = self.base_url
         if self.ca_bundle:

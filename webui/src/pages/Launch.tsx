@@ -29,7 +29,8 @@ export default function Launch() {
   const [offline, setOffline] = useState(false);
   const [noMeter, setNoMeter] = useState(false);
   const [scale, setScale] = useState("1");
-  const [adhoc, setAdhoc] = useState({ base_url: "", model: "", api_key_env: "", label: "", reasoning_style: "" });
+  const [adhoc, setAdhoc] = useState({ base_url: "", model: "", api_key: "", label: "", reasoning_style: "" });
+  const [showKey, setShowKey] = useState(false);
   const [busy, setBusy] = useState(false);
   const [err, setErr] = useState<Error | null>(null);
 
@@ -62,7 +63,7 @@ export default function Launch() {
       base_url: str("base_url"),
       model: str("model") || resume.model || "",
       label: str("label") || resume.label,
-      api_key_env: str("api_key_env"),
+      api_key: "",
       reasoning_style: ["qwen", "openai", "none"].includes(style) ? style : "",
     });
   }, [resume?.id, resumeAdhoc, resumeRun.data, meta]); // eslint-disable-line react-hooks/exhaustive-deps
@@ -74,7 +75,7 @@ export default function Launch() {
   const req = useMemo(() => {
     const r: Record<string, unknown> = { mode, tier, reasoning: level || undefined };
     if (mode === "profile") r.profile = profile;
-    else Object.assign(r, adhoc, { reasoning_style: adhoc.reasoning_style || undefined });
+    else Object.assign(r, adhoc, { api_key: adhoc.api_key.trim() || undefined, reasoning_style: adhoc.reasoning_style || undefined });
     if (meta && engines.length < meta.engines.length) r.only = engines;
     if (offline) r.offline = true;
     if (noMeter) r.no_meter = true;
@@ -87,7 +88,9 @@ export default function Launch() {
     const a = ["bin/run"];
     if (mode === "profile") a.push("--profile", profile);
     else {
-      a.push("--base-url", adhoc.base_url || "URL", "--model", adhoc.model || "MODEL", "--api-key-env", adhoc.api_key_env || "ENV");
+      a.push("--base-url", adhoc.base_url || "URL", "--model", adhoc.model || "MODEL");
+      // the CLI reads a key from an env var; never echo the key itself
+      if (adhoc.api_key.trim()) a.push("--api-key-env", "MY_MODEL_API_KEY");
       if (adhoc.label) a.push("--label", JSON.stringify(adhoc.label));
       if (adhoc.reasoning_style) a.push("--reasoning-style", adhoc.reasoning_style);
     }
@@ -99,7 +102,7 @@ export default function Launch() {
     if (noMeter) a.push("--no-meter");
     if (scale && scale !== "1") a.push("--timeout-scale", scale);
     return a.join(" ");
-  }, [mode, profile, adhoc, tier, level, engines, resume, offline, noMeter, scale, meta]);
+  }, [mode, profile, adhoc.base_url, adhoc.model, !!adhoc.api_key.trim(), adhoc.label, adhoc.reasoning_style, tier, level, engines, resume, offline, noMeter, scale, meta]); // eslint-disable-line react-hooks/exhaustive-deps
 
   if (!meta) return <Spinner />;
   if (meta.read_only)
@@ -110,7 +113,7 @@ export default function Launch() {
       </>
     );
 
-  const canSubmit = engines.length > 0 && (mode === "profile" ? !!prof && !prof.error && prof.key_set : adhoc.base_url && adhoc.model && adhoc.api_key_env);
+  const canSubmit = engines.length > 0 && (mode === "profile" ? !!prof && !prof.error && prof.key_set : adhoc.base_url && adhoc.model);
 
   const submit = async () => {
     setBusy(true);
@@ -162,7 +165,7 @@ export default function Launch() {
               <div className="grid gap-4 sm:grid-cols-2">
                 {resume && (
                   <p className="text-[13px] text-ink-2 sm:col-span-2">
-                    This run used an ad-hoc endpoint. Its endpoint, model and name are restored and fixed; give the environment variable that holds its API key.
+                    This run used an ad-hoc endpoint. Its endpoint, model and name are restored and fixed. Enter its API key again if the endpoint needs one; keys are not saved.
                   </p>
                 )}
                 <div className="sm:col-span-2">
@@ -172,8 +175,11 @@ export default function Launch() {
                 </div>
                 <Field label="Model id"><input className={clsx(inputCls, resume && "opacity-60")} readOnly={!!resume} placeholder="my-model" value={adhoc.model} onChange={(e) => setAdhoc({ ...adhoc, model: e.target.value })} /></Field>
                 <Field label="Display name" hint={resume ? "Fixed: it names the run being resumed." : "Defaults to the model id."}><input className={clsx(inputCls, resume && "opacity-60")} readOnly={!!resume} value={adhoc.label} onChange={(e) => setAdhoc({ ...adhoc, label: e.target.value })} /></Field>
-                <Field label="API key environment variable" hint="The name of a variable set where the web UI runs. Keys are never sent from the browser.">
-                  <input className={clsx(inputCls, "font-mono")} placeholder="MY_MODEL_API_KEY" value={adhoc.api_key_env} onChange={(e) => setAdhoc({ ...adhoc, api_key_env: e.target.value })} />
+                <Field label="API key" hint="Leave blank for an endpoint that needs no key. Passed to this run only; never saved to disk.">
+                  <div className="relative">
+                    <input className={clsx(inputCls, "pr-14 font-mono")} type={showKey ? "text" : "password"} autoComplete="off" spellCheck={false} placeholder="none" value={adhoc.api_key} onChange={(e) => setAdhoc({ ...adhoc, api_key: e.target.value })} />
+                    <button type="button" onClick={() => setShowKey(!showKey)} className="absolute inset-y-0 right-0 px-3 text-xs text-ink-2 hover:text-ink">{showKey ? "Hide" : "Show"}</button>
+                  </div>
                 </Field>
                 <Field label="Reasoning style">
                   <select className={clsx(inputCls, resume && "opacity-60")} disabled={!!resume} value={adhoc.reasoning_style} onChange={(e) => { setAdhoc({ ...adhoc, reasoning_style: e.target.value }); setReasoning(""); }}>

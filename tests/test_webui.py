@@ -208,7 +208,7 @@ def test_cli_run_marks_interrupt_cancelled(tmp_path, monkeypatch):
 def test_build_argv_profile(tmp_path, monkeypatch):
     monkeypatch.setenv("MY_MODEL_API_KEY", "k")
     d = _run(tmp_path, "example")
-    args, clean = jobs.build_argv(
+    args, clean, _ = jobs.build_argv(
         {"profile": "example", "tier": "smoke", "reasoning": "on", "only": ["tau3", "lm"],
          "offline": True, "timeout_scale": "2", "run_dir": data.run_id(tmp_path, d)},
         tmp_path, ["example"])
@@ -218,7 +218,7 @@ def test_build_argv_profile(tmp_path, monkeypatch):
     assert "--offline" in args and args[args.index("--timeout-scale") + 1] == "2"
     assert clean["only"] == ["lm", "tau3"]
     # all engines = no --only
-    args, _ = jobs.build_argv({"profile": "example", "only": jobs.ENGINES}, tmp_path, ["example"])
+    args, _, _ = jobs.build_argv({"profile": "example", "only": jobs.ENGINES}, tmp_path, ["example"])
     assert "--only" not in args
 
 
@@ -229,11 +229,11 @@ def test_build_argv_profile(tmp_path, monkeypatch):
     ({"profile": "example", "only": ["lm", "rm -rf"]}, "subset"),
     ({"profile": "example", "timeout_scale": 999}, "between"),
     ({"profile": "example", "run_dir": "../../etc"}, "not a run"),
-    ({"mode": "adhoc", "base_url": "file:///etc/passwd", "model": "m", "api_key_env": "K"}, "http"),
+    ({"mode": "adhoc", "base_url": "file:///etc/passwd", "model": "m"}, "http"),
     ({"mode": "adhoc", "base_url": "http://h/v1/chat/completions", "model": "m",
-      "api_key_env": "K; rm -rf /"}, "variable name"),
+      "api_key": "k\n--offline"}, "single line"),
     ({"mode": "adhoc", "base_url": "http://h/v1/chat/completions", "model": "m",
-      "api_key_env": "OPENII_TEST_UNSET_KEY"}, "not set"),
+      "api_key": ["k"]}, "single line"),
     ({"mode": "shell"}, "unknown mode"),
 ])
 def test_build_argv_rejects(tmp_path, monkeypatch, req, msg):
@@ -249,14 +249,37 @@ def test_build_argv_needs_api_key(tmp_path, monkeypatch):
         jobs.build_argv({"profile": "example"}, tmp_path, ["example"])
 
 
-def test_build_argv_adhoc(tmp_path, monkeypatch):
-    monkeypatch.setenv("MY_KEY", "sk-very-secret")
-    args, clean = jobs.build_argv(
+def test_build_argv_adhoc(tmp_path):
+    args, clean, secrets = jobs.build_argv(
         {"mode": "adhoc", "base_url": "http://h:8000/v1/chat/completions", "model": "qwen3",
-         "api_key_env": "MY_KEY", "reasoning_style": "qwen"}, tmp_path, [])
+         "api_key": " sk-very-secret ", "reasoning_style": "qwen"}, tmp_path, [])
     assert args[:8] == ["--base-url", "http://h:8000/v1/chat/completions", "--model", "qwen3",
-                        "--api-key-env", "MY_KEY", "--label", "qwen3"]
+                        "--api-key-env", jobs.ADHOC_KEY_ENV, "--label", "qwen3"]
+    assert secrets == {jobs.ADHOC_KEY_ENV: "sk-very-secret"}
+    assert clean["api_key_set"] is True
     assert "sk-very-secret" not in json.dumps(clean) + " ".join(args)  # the key itself is never stored
+
+
+def test_build_argv_adhoc_without_key(tmp_path):
+    """An unprotected endpoint: no key, no --api-key-env."""
+    args, clean, secrets = jobs.build_argv(
+        {"mode": "adhoc", "base_url": "http://h:8000/v1/chat/completions", "model": "m",
+         "api_key": "  "}, tmp_path, [])
+    assert "--api-key-env" not in args and secrets == {} and clean["api_key_set"] is False
+
+
+def test_job_gets_key_in_env_only(tmp_path):
+    """The typed key reaches the CLI's environment, not its argv or the job file."""
+    out = tmp_path / "env.txt"
+    py = _fake_python(tmp_path, f'echo "$@" > {out}.argv\necho "${jobs.ADHOC_KEY_ENV}" > {out}\n')
+    jm = jobs.JobManager(tmp_path / "results", python=py)
+    j = jm.submit({"mode": "adhoc", "base_url": "http://h/v1/chat/completions", "model": "m",
+                   "api_key": "sk-typed"}, [])
+    assert _wait(lambda: jm.get(j["id"])["state"] not in jobs.ACTIVE)
+    assert out.read_text().strip() == "sk-typed"
+    assert "sk-typed" not in Path(f"{out}.argv").read_text()
+    assert "sk-typed" not in (jm.dir / f"{j['id']}.json").read_text()
+    assert not jm._secrets
 
 
 # --- job queue (fake CLI) --------------------------------------------------------------
@@ -536,10 +559,12 @@ def test_adhoc_run_records_key_env_and_can_be_resumed(tmp_path, monkeypatch):
 
     # what the Launch page sends for "Resume" on this run
     req = {"mode": "adhoc", "base_url": cfg["base_url"], "model": cfg["model"],
-           "label": cfg["label"], "api_key_env": cfg["api_key_env"],
+           "label": cfg["label"], "api_key": "sk-typed-again",
            "reasoning_style": cfg["reasoning_style"], "tier": "smoke", "reasoning": "off",
            "only": ["tau3"], "run_dir": data.run_id(results, run)}
-    args, _ = jobs.build_argv(req, results, ["example"])
+    args, _, secrets = jobs.build_argv(req, results, ["example"])
+    for k, v in secrets.items():
+        monkeypatch.setenv(k, v)  # what JobManager puts in the CLI's environment
     assert cli.main(["run", *args, "--no-meter"]) == 0
     assert read_json(run / "run_config.json")["engines"] == ["lm", "tau3"]
 
@@ -560,7 +585,7 @@ def test_run_finishes_after_web_ui_process_exits(tmp_path):
         "from openii.webui import jobs\n"
         f"jm = jobs.JobManager(Path({str(results)!r}), python={py!r})\n"
         "j = jm.submit({'mode': 'adhoc', 'base_url': 'http://h/v1/chat/completions',"
-        " 'model': 'm', 'api_key_env': 'K'}, [])\n"
+        " 'model': 'm'}, [])\n"
         "print(j['id'], flush=True)\n"
         "time.sleep(0.3)\n"
         "os._exit(0)  # the web UI goes away mid-run\n"
