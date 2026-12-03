@@ -4,7 +4,7 @@ name: publish-image
 #   ghcr.io/<owner>/openii:sha-<commit>   every push to main and every tag
 #   ghcr.io/<owner>/openii:latest         pushes to main
 #   ghcr.io/<owner>/openii:<tag>          version tags (v*)
-# The package inherits the repository's visibility (private here).
+# The package inherits the repository's visibility (public).
 # Use it with: OPENII_IMAGE=ghcr.io/<owner>/openii:latest bin/openii-docker pull
 
 on:

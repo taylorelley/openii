@@ -44,7 +44,6 @@ your profiles.
 
 ```bash
 git clone <repo-url> openii && cd openii
-echo "$GHCR_TOKEN" | docker login ghcr.io -u <github-user> --password-stdin   # private package: PAT with read:packages
 export OPENII_IMAGE=ghcr.io/taylorelley/openii:latest   # or :sha-<commit>, :v<version>
 bin/openii-docker pull                                  # fetch the image
 cp profiles/example.yaml profiles/my-model.yaml         # then edit it (git-ignored)
